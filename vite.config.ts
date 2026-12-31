@@ -10,8 +10,8 @@ import { resolve, normalize, sep } from 'node:path';
  */
 function localMedia(): Plugin {
   const roots: Record<string, string> = {
-    '/samples/': resolve(__dirname, 'samples'),
-    '/fixtures/': resolve(__dirname, 'test/fixtures'),
+    '/samples/': resolve(import.meta.dirname, 'samples'),
+    '/fixtures/': resolve(import.meta.dirname, 'test/fixtures'),
   };
   return {
     name: 'local-media',
