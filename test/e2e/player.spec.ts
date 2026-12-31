@@ -1,0 +1,120 @@
+import { test, expect, type Page } from '@playwright/test';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const ROOT = join(import.meta.dirname, '..', '..');
+const FIXTURE = join(ROOT, 'test', 'fixtures', 'synthetic.m2ts');
+const SAMPLE = join(ROOT, 'samples', 'EP1.m2ts');
+
+test.beforeAll(() => {
+  if (!existsSync(FIXTURE)) execFileSync('node', [join(ROOT, 'tools', 'make-fixtures.mjs')], { stdio: 'inherit' });
+});
+
+/** Sends a key with an explicit keyCode (needed for TV remote codes such as 405). */
+async function press(page: Page, keyCode: number): Promise<void> {
+  await page.evaluate((code) => {
+    const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'keyCode', { get: () => code });
+    document.dispatchEvent(e);
+  }, keyCode);
+}
+
+const KEY = { left: 37, up: 38, right: 39, down: 40, ok: 13, back: 461, yellow: 405, green: 404 };
+
+async function videoState(page: Page) {
+  return page.evaluate(() => {
+    const v = document.querySelector('video')!;
+    return { t: v.currentTime, paused: v.paused, error: v.error?.message ?? null, rs: v.readyState };
+  });
+}
+
+async function waitForTime(page: Page, min: number, timeout = 30_000): Promise<void> {
+  await expect.poll(async () => (await videoState(page)).t, { timeout }).toBeGreaterThan(min);
+}
+
+function collectErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => {
+    if (m.type() === 'error' || m.text().startsWith('ERROR')) errors.push(m.text());
+  });
+  return errors;
+}
+
+/** Fraction of non-transparent pixels in the subtitle canvas. */
+async function subtitleCoverage(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const c = document.querySelector('canvas.subs') as HTMLCanvasElement;
+    if (!c.width) return 0;
+    const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i]) n++;
+    return n / (c.width * c.height);
+  });
+}
+
+test.describe('synthetic fixture', () => {
+  test('plays, seeks and switches audio', async ({ page }) => {
+    const errors = collectErrors(page);
+    await page.goto('/?src=/fixtures/synthetic.m2ts');
+    await waitForTime(page, 1.5);
+
+    // Seek forward with the remote: 'right' while OSD hidden = +10 s is past the end, so use the API-free path:
+    await page.evaluate(() => (document.querySelector('video')!.currentTime = 7));
+    await waitForTime(page, 7.5);
+
+    // Open audio menu (yellow), pick the second track.
+    await press(page, KEY.yellow);
+    await expect(page.locator('.menu li')).toHaveCount(2);
+    await press(page, KEY.down);
+    await press(page, KEY.ok);
+    await expect(page.locator('.toast')).toContainText('Audio 2');
+    const before = (await videoState(page)).t;
+    await waitForTime(page, before + 1);
+
+    expect((await videoState(page)).error).toBeNull();
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('local Blu-ray sample', () => {
+  test.skip(!existsSync(SAMPLE), 'samples/EP1.m2ts not present');
+
+  test('plays from start, shows PGS subtitles, seeks far and switches audio', async ({ page }) => {
+    const errors = collectErrors(page);
+    await page.goto('/?src=/samples/EP1.m2ts');
+    await waitForTime(page, 1);
+
+    // Subtitles: track 2 has a subtitle at ~4.4 s.
+    await press(page, KEY.green);
+    await expect(page.locator('.menu li')).toHaveCount(4);
+    await press(page, KEY.down);
+    await press(page, KEY.down);
+    await press(page, KEY.ok);
+    await waitForTime(page, 5);
+    await expect.poll(() => subtitleCoverage(page), { timeout: 10_000 }).toBeGreaterThan(0.001);
+    await page.locator('.stage').screenshot({ path: 'test-results/e2e-sample-subs.png' });
+
+    // Long seek into the middle of the file (requires locating the byte offset).
+    await page.evaluate(() => (document.querySelector('video')!.currentTime = 700));
+    await waitForTime(page, 701, 45_000);
+
+    // Switch audio.
+    await press(page, KEY.yellow);
+    await press(page, KEY.down);
+    await press(page, KEY.ok);
+    await expect(page.locator('.toast')).toContainText('Audio 2');
+    const t = (await videoState(page)).t;
+    await waitForTime(page, t + 1.5, 45_000);
+    expect(Math.abs((await videoState(page)).t - 702)).toBeLessThan(15);
+
+    // Seek backwards near the start.
+    await page.evaluate(() => (document.querySelector('video')!.currentTime = 30));
+    await expect.poll(async () => (await videoState(page)).t, { timeout: 45_000 }).toBeLessThan(60);
+    await waitForTime(page, 31, 45_000);
+
+    expect((await videoState(page)).error).toBeNull();
+    expect(errors).toEqual([]);
+  });
+});
