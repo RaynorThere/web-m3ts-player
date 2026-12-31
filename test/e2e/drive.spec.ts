@@ -29,7 +29,7 @@ test.describe('Google Drive', () => {
     page.on('pageerror', (e) => errors.push(`pageerror ${e.message}`));
     page.on('dialog', (d) => { errors.push(`dialog ${d.message()}`); void d.dismiss(); });
 
-    await page.goto('/');
+    await page.goto('./');
     const item = page.locator('.list li', { hasText: '.m2ts' }).first();
     await expect(item).toBeVisible({ timeout: 20_000 });
     await expect(item).toHaveClass(/focused/);
