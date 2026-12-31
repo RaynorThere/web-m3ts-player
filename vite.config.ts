@@ -6,13 +6,17 @@ import { resolve, normalize, sep } from 'node:path';
 /**
  * Dev-only: serves local media from /samples and /test/fixtures with HTTP Range support,
  * so the player can be exercised exactly as it will read from Google Drive.
- * Also accepts client logs on POST /__log (used when testing on the TV over the LAN).
+ * Also accepts client logs on POST /__log (used when testing on the TV over the LAN), and relays
+ * test commands (simulated remote keys) from this PC to the page: POST /__cmd (loopback only)
+ * enqueues, GET /__cmd is long-polled by the pages.
  */
 function localMedia(): Plugin {
   const roots: Record<string, string> = {
     '/samples/': resolve(import.meta.dirname, 'samples'),
     '/fixtures/': resolve(import.meta.dirname, 'test/fixtures'),
   };
+  const commands: string[] = [];
+  const waiting: ((cmd: string | null) => void)[] = [];
   return {
     name: 'local-media',
     apply: 'serve',
@@ -25,6 +29,42 @@ function localMedia(): Plugin {
             console.log(`[client ${req.socket.remoteAddress}] ${body}`);
             res.end();
           });
+          return;
+        }
+        if (req.url === '/__cmd') {
+          if (req.method === 'POST') {
+            const ip = req.socket.remoteAddress ?? '';
+            if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip)) {
+              res.statusCode = 403;
+              return res.end();
+            }
+            let body = '';
+            req.on('data', (c) => (body += c));
+            req.on('end', () => {
+              // Every open page gets the command (only the visible one acts on it).
+              if (waiting.length) for (const w of waiting.slice()) w(body);
+              else commands.push(body);
+              res.end();
+            });
+            return;
+          }
+          const reply = (cmd: string | null) => {
+            res.statusCode = cmd === null ? 204 : 200;
+            res.end(cmd ?? '');
+          };
+          if (commands.length) return reply(commands.shift()!);
+          const drop = () => {
+            clearTimeout(timer);
+            const i = waiting.indexOf(waiter);
+            if (i >= 0) waiting.splice(i, 1);
+          };
+          const waiter = (cmd: string | null) => {
+            drop();
+            reply(cmd);
+          };
+          const timer = setTimeout(() => waiter(null), 25_000);
+          waiting.push(waiter);
+          res.on('close', drop); // page reloaded or navigated away
           return;
         }
         const url = decodeURIComponent((req.url ?? '').split('?')[0]);

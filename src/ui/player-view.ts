@@ -34,7 +34,7 @@ export interface PlayerViewOptions {
 export class PlayerView {
   readonly root: HTMLElement;
   private video: HTMLVideoElement;
-  private engine: Engine;
+  readonly engine: Engine;
   private subs: SubtitleRenderer;
   private subtitlePid = -1;
   private osd: HTMLElement;
