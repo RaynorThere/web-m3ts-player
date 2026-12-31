@@ -230,3 +230,5 @@ node_modules/
 # Playwright
 test-results/
 playwright-report/
+# OAuth credentials and tokens (never commit)
+.secrets/
