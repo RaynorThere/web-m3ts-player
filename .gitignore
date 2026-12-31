@@ -234,3 +234,6 @@ playwright-report/
 .secrets/
 # Local env (API keys injected at build time)
 .env*.local
+
+# Generated test fixtures
+test/fixtures/*.m2ts
