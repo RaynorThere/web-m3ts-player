@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- web-m3ts-player ---
+# Local media samples (large, copyrighted)
+samples/
+# Node
+node_modules/
+# Playwright
+test-results/
+playwright-report/
