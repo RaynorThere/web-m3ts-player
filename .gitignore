@@ -232,3 +232,5 @@ test-results/
 playwright-report/
 # OAuth credentials and tokens (never commit)
 .secrets/
+# Local env (API keys injected at build time)
+.env*.local
