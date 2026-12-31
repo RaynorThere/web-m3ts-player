@@ -3,8 +3,12 @@
 // Uses the "Desktop app" OAuth client JSON from .secrets/ and the loopback + PKCE flow.
 // Result is stored in .secrets/drive-token.json (gitignored). Never used by the player itself.
 //
-//   node tools/drive-auth.mjs          -> opens consent page, saves the refresh token
-//   node tools/drive-auth.mjs --check  -> refreshes the token and lists video files on Drive
+//   node tools/drive-auth.mjs             -> opens consent page (drive.file), saves the refresh token
+//   node tools/drive-auth.mjs --readonly  -> same, but with the broader drive.readonly scope
+//   node tools/drive-auth.mjs --check     -> refreshes the token and lists .m2ts files it can see
+//
+// With drive.file the token only sees files granted to this Cloud project (e.g. picked in the
+// player's Google Picker), never the rest of the Drive.
 
 import { createServer } from 'node:http';
 import { randomBytes, createHash } from 'node:crypto';
@@ -15,7 +19,9 @@ import { fileURLToPath } from 'node:url';
 
 const SECRETS = join(dirname(fileURLToPath(import.meta.url)), '..', '.secrets');
 const TOKEN_FILE = join(SECRETS, 'drive-token.json');
-const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+const SCOPE = process.argv.includes('--readonly')
+  ? 'https://www.googleapis.com/auth/drive.readonly'
+  : 'https://www.googleapis.com/auth/drive.file';
 
 function loadClient() {
   const file = readdirSync(SECRETS).find((n) => n.startsWith('client_secret') && n.endsWith('.json'));
