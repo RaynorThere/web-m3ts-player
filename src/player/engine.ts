@@ -104,6 +104,11 @@ export class Engine {
 
   constructor(private el: HTMLVideoElement, private source: ByteSource, private events: EngineEvents = {}) {}
 
+  /** Logs every append/remove (diagnostics). */
+  static trace = false;
+  /** Video only (diagnostics). */
+  static noAudio = false;
+
   private log(msg: string): void {
     this.events.onLog?.(msg);
   }
@@ -156,7 +161,7 @@ export class Engine {
 
     const playable = this.audioTracks.filter((a) => a.supported);
     const chosen = playable[preferredAudioIndex] ?? playable[0];
-    this.audioPid = chosen?.pid ?? -1;
+    this.audioPid = Engine.noAudio ? -1 : chosen?.pid ?? -1;
 
     // Duration from the last video timestamp near the end of the file.
     const tailStart = Math.max(0, this.size - CHUNK);
@@ -216,6 +221,16 @@ export class Engine {
   }
 
   /** End of the buffered range containing t (or t). */
+  /** Buffered ranges per SourceBuffer, for diagnostics. */
+  bufferInfo(): string {
+    const fmt = (q?: BufferQueue) => {
+      if (!q) return '-';
+      const b = q.sb.buffered;
+      return Array.from({ length: b.length }, (_, i) => `${b.start(i).toFixed(2)}-${b.end(i).toFixed(2)}`).join(',');
+    };
+    return `v=[${fmt(this.video)}] a=[${fmt(this.audio)}]`;
+  }
+
   private rangeEnd(r: TimeRanges, t: number): number {
     for (let i = 0; i < r.length; i++) if (t >= r.start(i) - 0.1 && t <= r.end(i)) return r.end(i);
     return t;
@@ -413,6 +428,8 @@ export class Engine {
           await sleep(500);
           continue;
         }
+        await this.evict();
+        if (gen !== this.generation) return;
         const start = this.readPos;
         const end = Math.min(this.size, start + CHUNK);
         const chunk = await (next ?? this.readRaw(start, end, signal));
@@ -424,7 +441,9 @@ export class Engine {
           next = this.readRaw(end, Math.min(this.size, end + CHUNK), signal);
           next.catch(() => {}); // handled when awaited
         }
+        const t0 = performance.now();
         this.demuxer.push(chunk);
+        if (Engine.trace) this.log(`cpu push ${(performance.now() - t0).toFixed(0)}ms`);
         await this.flushOutputs(false);
         if (gen !== this.generation) return;
         this.afterAppend();
@@ -436,8 +455,10 @@ export class Engine {
 
   private async flushOutputs(final: boolean): Promise<void> {
     if (final) this.demuxer.flush();
+    const t0 = performance.now();
     const v = this.vRemux.take(final);
-    const a = this.aRemux.take();
+    const a = this.aRemux.take(final);
+    if (Engine.trace) this.log(`cpu take ${(performance.now() - t0).toFixed(0)}ms`);
     if (v.init || v.segment) this.pendingVideo.push(v);
     if (v.keyframes?.length) {
       const now = this.el.currentTime;
@@ -451,7 +472,14 @@ export class Engine {
       while (list.length) {
         const o = list.shift()!;
         if (o.init) await this.appendWithRetry(queue, o.init);
-        if (o.segment) await this.appendWithRetry(queue, o.segment);
+        if (o.segment) {
+          const t0 = performance.now();
+          await this.appendWithRetry(queue, o.segment);
+          if (Engine.trace) {
+            const kind = queue === this.video ? 'v' : 'a';
+            this.log(`append ${kind} ${(o.segment.length / 1024).toFixed(0)}KB ${o.start?.toFixed(2)}-${o.end?.toFixed(2)} ${(performance.now() - t0).toFixed(0)}ms @${this.el.currentTime.toFixed(2)}`);
+          }
+        }
       }
     }
   }
@@ -490,14 +518,24 @@ export class Engine {
   private async evict(aggressive = false): Promise<void> {
     const t = this.el.currentTime;
     const keep = aggressive ? 2 : BEHIND;
+    // Slack avoids a tiny remove() on every pump iteration.
+    const slack = aggressive ? 0 : 5;
     for (const q of [this.video, this.audio]) {
       if (!q) continue;
       const b = q.sb.buffered;
-      if (b.length && b.start(0) < t - keep) await q.remove(0, t - keep);
-      // Drop data far ahead that belongs to an older position (after backward seeks).
-      if (b.length && b.end(b.length - 1) > t + AHEAD * 2) await q.remove(t + AHEAD * 2, Infinity);
+      if (b.length && b.start(0) < t - keep - slack) {
+        if (Engine.trace) this.log(`remove ${q === this.video ? 'v' : 'a'} 0-${(t - keep).toFixed(2)} @${t.toFixed(2)}`);
+        await q.remove(0, t - keep);
+      }
+      // Drop data far ahead that belongs to an older position (after backward seeks): browsers
+      // only garbage-collect behind the playhead, so it would starve the new position.
+      if (b.length && b.end(b.length - 1) > t + AHEAD * 2 + slack) {
+        if (Engine.trace) this.log(`remove ${q === this.video ? 'v' : 'a'} ${(t + AHEAD * 2).toFixed(2)}-end @${t.toFixed(2)}`);
+        await q.remove(t + AHEAD * 2, Infinity);
+      }
     }
   }
+
 
   /** After a seek, nudges the playhead into buffered data if the first keyframe landed just after it. */
   private afterAppend(): void {
