@@ -19,6 +19,8 @@ export interface HttpSourceOptions {
   /** Called on 401/403; return true if credentials were refreshed and the request should be retried. */
   onAuthError?: () => Promise<boolean>;
   retries?: number;
+  /** Total size if already known (cross-origin servers may hide Content-Range). */
+  size?: number;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -26,11 +28,14 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export class HttpSource implements ByteSource {
   private totalSize?: number;
 
-  constructor(public readonly url: string, public readonly name: string, private opts: HttpSourceOptions = {}) {}
+  constructor(public readonly url: string, public readonly name: string, private opts: HttpSourceOptions = {}) {
+    this.totalSize = opts.size;
+  }
 
   async size(): Promise<number> {
     if (this.totalSize === undefined) await this.read(0, 1);
-    return this.totalSize!;
+    if (this.totalSize === undefined) throw new Error(`Nieznany rozmiar pliku ${this.name}`);
+    return this.totalSize;
   }
 
   async read(start: number, end: number, signal?: AbortSignal): Promise<Uint8Array> {
@@ -45,8 +50,10 @@ export class HttpSource implements ByteSource {
           if (await this.opts.onAuthError()) continue;
         }
         if (res.status !== 206 && res.status !== 200) throw new HttpError(res.status, `HTTP ${res.status} for ${this.name}`);
+        // Content-Range is only readable when the server exposes it to CORS; Content-Length of a 206
+        // is the slice length, so it is a total only for a full 200 response.
         const range = res.headers.get('content-range');
-        const total = range ? Number(range.split('/')[1]) : Number(res.headers.get('content-length'));
+        const total = range ? Number(range.split('/')[1]) : res.status === 200 ? Number(res.headers.get('content-length')) : NaN;
         if (Number.isFinite(total) && total > 0) this.totalSize = total;
         const buf = new Uint8Array(await res.arrayBuffer());
         // A 200 means the server ignored Range: slice what was asked for.
