@@ -26,6 +26,8 @@ export interface PlayerViewOptions {
   /** Stable key for remembering the position (e.g. Drive file id). */
   key: string;
   onExit?: () => void;
+  /** Next episode, offered when this one ends. */
+  next?: { title: string; play: () => void };
   log?: (msg: string) => void;
 }
 
@@ -51,6 +53,7 @@ export class PlayerView {
   private uiTimer = 0;
   private toastTimer = 0;
   private lastSave = 0;
+  private nextTimer = 0;
 
   constructor(host: HTMLElement, source: ByteSource, private opts: PlayerViewOptions) {
     this.root = document.createElement('div');
@@ -102,7 +105,7 @@ export class PlayerView {
     this.video.addEventListener('canplay', () => this.spinner.classList.add('hidden'));
     this.video.addEventListener('play', () => this.updatePlayButton());
     this.video.addEventListener('pause', () => this.updatePlayButton());
-    this.video.addEventListener('ended', () => this.showOsd(true));
+    this.video.addEventListener('ended', () => this.onEnded());
     this.video.addEventListener('error', () => this.fail(`Błąd dekodera (${this.video.error?.code}: ${this.video.error?.message ?? ''})`));
     this.uiTimer = window.setInterval(() => this.tick(), 250);
     this.spinner.classList.remove('hidden');
@@ -125,12 +128,40 @@ export class PlayerView {
   }
 
   destroy(): void {
+    clearInterval(this.nextTimer);
     savePosition(this.opts.key, this.video.currentTime, this.engine.duration);
     document.removeEventListener('keydown', this.onKey);
     clearInterval(this.uiTimer);
     this.subs.destroy();
     this.engine.destroy();
     this.root.remove();
+  }
+
+  /** Counts down to the next episode; OK starts it now, Back cancels. */
+  private onEnded(): void {
+    savePosition(this.opts.key, this.engine.duration, this.engine.duration);
+    const next = this.opts.next;
+    if (!next) {
+      this.showOsd(true);
+      return;
+    }
+    let left = 10;
+    const render = () => {
+      this.toastEl.textContent = `Następny: ${next.title} za ${left} s  (OK – teraz, Wstecz – anuluj)`;
+      this.toastEl.classList.remove('hidden');
+    };
+    render();
+    clearTimeout(this.toastTimer);
+    this.nextTimer = window.setInterval(() => {
+      if (--left <= 0) {
+        clearInterval(this.nextTimer);
+        next.play();
+      } else render();
+    }, 1000);
+  }
+
+  private get countingDown(): boolean {
+    return !!this.nextTimer && this.video.ended;
   }
 
   // --- tracks ---------------------------------------------------------------
@@ -223,6 +254,13 @@ export class PlayerView {
     const a = keyAction(e);
     if (!a) return;
     e.preventDefault();
+    if (this.countingDown && (a === 'ok' || a === 'back')) {
+      clearInterval(this.nextTimer);
+      this.nextTimer = 0;
+      this.toastEl.classList.add('hidden');
+      if (a === 'ok') this.opts.next?.play();
+      return;
+    }
     this.handle(a);
   };
 
