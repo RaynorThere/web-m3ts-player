@@ -9,6 +9,16 @@ export interface Sps {
   height: number;
   sarNum: number;
   sarDen: number;
+  /** Fields needed to parse slice headers. */
+  spsId: number;
+  chromaArrayType: number;
+  separateColourPlane: boolean;
+  log2MaxFrameNum: number;
+  pocType: number;
+  log2MaxPocLsb: number;
+  deltaPicOrderAlwaysZero: boolean;
+  maxNumRefFrames: number;
+  frameMbsOnly: boolean;
 }
 
 export interface AccessUnit {
@@ -60,8 +70,11 @@ export function unescapeRbsp(nal: Uint8Array): Uint8Array {
 }
 
 export class BitReader {
-  private pos = 0;
-  constructor(private buf: Uint8Array) {}
+  pos = 0;
+  constructor(readonly buf: Uint8Array) {}
+  get bitsLeft(): number {
+    return this.buf.length * 8 - this.pos;
+  }
   bit(): number {
     const v = (this.buf[this.pos >> 3] >> (7 - (this.pos & 7))) & 1;
     this.pos++;
@@ -106,11 +119,12 @@ export function parseSps(nal: Uint8Array): Sps {
   const profileIdc = r.bits(8);
   const constraintFlags = r.bits(8);
   const levelIdc = r.bits(8);
-  r.ue(); // seq_parameter_set_id
+  const spsId = r.ue();
   let chromaFormatIdc = 1;
+  let separateColourPlane = false;
   if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].includes(profileIdc)) {
     chromaFormatIdc = r.ue();
-    if (chromaFormatIdc === 3) r.skip(1);
+    if (chromaFormatIdc === 3) separateColourPlane = r.bit() === 1;
     r.ue(); // bit_depth_luma
     r.ue(); // bit_depth_chroma
     r.skip(1); // qpprime_y_zero_transform_bypass
@@ -119,17 +133,19 @@ export function parseSps(nal: Uint8Array): Sps {
       for (let i = 0; i < count; i++) if (r.bit()) skipScalingList(r, i < 6 ? 16 : 64);
     }
   }
-  r.ue(); // log2_max_frame_num
+  const log2MaxFrameNum = r.ue() + 4;
   const pocType = r.ue();
-  if (pocType === 0) r.ue();
+  let log2MaxPocLsb = 0;
+  let deltaPicOrderAlwaysZero = false;
+  if (pocType === 0) log2MaxPocLsb = r.ue() + 4;
   else if (pocType === 1) {
-    r.skip(1);
+    deltaPicOrderAlwaysZero = r.bit() === 1;
     r.se();
     r.se();
     const n = r.ue();
     for (let i = 0; i < n; i++) r.se();
   }
-  r.ue(); // max_num_ref_frames
+  const maxNumRefFrames = r.ue();
   r.skip(1);
   const widthMbs = r.ue() + 1;
   const heightMapUnits = r.ue() + 1;
@@ -160,7 +176,11 @@ export function parseSps(nal: Uint8Array): Sps {
   const cropUnitY = (chromaFormatIdc === 0 ? 1 : subH) * (2 - frameMbsOnly);
   const width = widthMbs * 16 - cropUnitX * (cropL + cropR);
   const height = (2 - frameMbsOnly) * heightMapUnits * 16 - cropUnitY * (cropT + cropB);
-  return { raw: nal, profileIdc, constraintFlags, levelIdc, width, height, sarNum: sarNum || 1, sarDen: sarDen || 1 };
+  return {
+    raw: nal, profileIdc, constraintFlags, levelIdc, width, height, sarNum: sarNum || 1, sarDen: sarDen || 1,
+    spsId, chromaArrayType: separateColourPlane ? 0 : chromaFormatIdc, separateColourPlane, log2MaxFrameNum, pocType,
+    log2MaxPocLsb, deltaPicOrderAlwaysZero, maxNumRefFrames, frameMbsOnly: frameMbsOnly === 1,
+  };
 }
 
 /** MSE/RFC 6381 codec string, e.g. avc1.640029. */
@@ -224,12 +244,15 @@ export class H264Parser {
   pps: Uint8Array[] = [];
   /** Changes whenever SPS/PPS content changes (signals a new init segment is needed). */
   configVersion = 0;
+  /** Whether the stream uses recovery point SEIs to mark random access points. */
+  private usesRecoveryPoints = false;
 
   parse(data: Uint8Array, pts: number, dts: number): AccessUnit | null {
     const nals = splitNals(data);
     const kept: Uint8Array[] = [];
     let keyframe = false;
     let hasSlice = false;
+    let recoveryPoint = false;
     for (const nal of nals) {
       const type = nal[0] & 0x1f;
       switch (type) {
@@ -250,13 +273,21 @@ export class H264Parser {
           }
           break;
         }
+        case 6:
+          if (seiPayloadTypes(nal).includes(6)) {
+            recoveryPoint = true;
+            this.usesRecoveryPoints = true;
+          }
+          break;
         case 5:
           keyframe = true;
           hasSlice = true;
           break;
         case 1:
-          // Blu-ray encoders often start GOPs with non-IDR I-frames: treat I slices as sync points.
-          if (!hasSlice && sliceType(nal) % 5 === 2) keyframe = true;
+          // Blu-ray GOPs start with non-IDR I-frames marked by a recovery point SEI. Other I-frames
+          // (e.g. at scene cuts) may be followed by frames referencing earlier pictures, so they only
+          // count as sync points in streams that do not use recovery points at all.
+          if (!hasSlice && sliceType(nal) % 5 === 2 && (recoveryPoint || !this.usesRecoveryPoints)) keyframe = true;
           hasSlice = true;
           break;
       }
@@ -265,6 +296,24 @@ export class H264Parser {
     if (!hasSlice) return null;
     return { pts, dts, keyframe, nals: kept };
   }
+}
+
+/** Payload types contained in an SEI NAL unit. */
+export function seiPayloadTypes(nal: Uint8Array): number[] {
+  const b = unescapeRbsp(nal.subarray(0, Math.min(nal.length, 512)));
+  const types: number[] = [];
+  let i = 1;
+  while (i + 2 <= b.length && b[i] !== 0x80) {
+    let type = 0;
+    while (b[i] === 0xff) (type += 255), i++;
+    type += b[i++];
+    let size = 0;
+    while (b[i] === 0xff) (size += 255), i++;
+    size += b[i++];
+    types.push(type);
+    i += size;
+  }
+  return types;
 }
 
 function equalBytes(a: Uint8Array, b: Uint8Array): boolean {

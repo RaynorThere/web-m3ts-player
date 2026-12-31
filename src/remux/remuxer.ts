@@ -4,6 +4,7 @@
  */
 
 import { H264Parser, avcCodecString, buildAvcC, toLengthPrefixed, type AccessUnit } from '../codec/h264';
+import { RandomAccessFixer } from '../codec/h264-rap';
 import { parseLpcmHeader, lpcmSampleCount, type LpcmFormat } from '../codec/lpcm';
 import { lpcmToFlacFrame, streamInfo } from '../codec/flac';
 import { initSegment, mediaSegment, type Sample } from '../mp4/fmp4';
@@ -31,41 +32,87 @@ export interface Output {
   /** Presentation range covered by `segment`, seconds on the media timeline. */
   start?: number;
   end?: number;
+  /** Presentation times (s) of keyframes in `segment`. */
+  keyframes?: number[];
 }
 
 export class VideoRemuxer {
   private parser = new H264Parser();
+  private fixer = new RandomAccessFixer();
+  private fixerConfig = -1;
+  /** Access units of the GOP being collected (decode order). */
+  private gop: AccessUnit[] = [];
+  /** True once a GOP has been emitted since the last reset (the decoder has reference state). */
+  private continuous = false;
   private pending: AccessUnit[] = [];
   private emittedConfig = -1;
   private seq = 1;
   private needKeyframe = true;
+  private minStartPts = -Infinity;
 
   /** `origin` (90 kHz) maps to media time 0. */
   constructor(private origin: number) {}
 
-  reset(): void {
+  /**
+   * Restart after a discontinuity; output resumes at the first decodable keyframe with
+   * pts >= `minStartPts` (90 kHz, absolute).
+   */
+  reset(minStartPts = -Infinity): void {
+    this.gop = [];
     this.pending = [];
     this.needKeyframe = true;
+    this.continuous = false;
+    this.minStartPts = minStartPts;
   }
 
   push(pes: PesPacket): void {
     if (pes.pts === undefined) return;
     const au = this.parser.parse(pes.data, pes.pts, pes.dts ?? pes.pts);
     if (!au) return;
+    if (this.fixerConfig !== this.parser.configVersion && this.parser.sps) {
+      this.fixer.setSps(this.parser.sps);
+      for (const pps of this.parser.pps) this.fixer.addPps(pps);
+      this.fixerConfig = this.parser.configVersion;
+    }
     if (this.needKeyframe) {
-      if (!au.keyframe) return;
+      if (!au.keyframe || au.pts < this.minStartPts - 900) return;
       this.needKeyframe = false;
     }
-    this.pending.push(au);
+    if (au.keyframe && this.gop.length) this.finishGop();
+    this.gop.push(au);
   }
 
-  get bufferedFrames(): number {
-    return this.pending.length;
+  /** Makes the collected GOP decodable from its keyframe where possible (see h264-rap.ts). */
+  private finishGop(): void {
+    const gop = this.gop;
+    this.gop = [];
+    const key = gop[0];
+    const leading = gop.map((au, i) => i > 0 && au.pts < key.pts);
+    const r = this.fixer.processGop(
+      gop.map((au) => au.nals),
+      leading,
+      this.continuous,
+    );
+    if (!r.frames) return; // not decodable without earlier frames: wait for the next GOP
+    gop.forEach((au, i) => {
+      const nals = r.frames![i];
+      if (!nals) return;
+      au.nals = nals;
+      au.keyframe = i === 0 && r.sync;
+      this.pending.push(au);
+    });
+    this.continuous = true;
+  }
+
+  /** Random access fix-up counters (diagnostics). */
+  get fixStats() {
+    return this.fixer.stats;
   }
 
   /** Emits all complete samples (the last AU is held back to know its duration unless `final`). */
   take(final = false): Output {
     const out: Output = {};
+    if (final && this.gop.length) this.finishGop();
     const sps = this.parser.sps;
     if (!sps || this.pending.length === 0) return out;
     if (this.emittedConfig !== this.parser.configVersion) {
@@ -98,6 +145,7 @@ export class VideoRemuxer {
     const ptsList = units.map((u) => u.pts - this.origin);
     out.start = Math.min(...ptsList) / VIDEO_TIMESCALE;
     out.end = (Math.max(...ptsList) + FALLBACK_FRAME_TICKS) / VIDEO_TIMESCALE;
+    out.keyframes = units.filter((u) => u.keyframe).map((u) => (u.pts - this.origin) / VIDEO_TIMESCALE);
     return out;
   }
 }
