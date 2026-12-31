@@ -150,9 +150,17 @@ export class VideoRemuxer {
   }
 }
 
+/**
+ * Minimum samples per FLAC frame. Blu-ray PES packets carry only 5 ms of audio; TV media
+ * pipelines stall on hundreds of tiny frames per second, so consecutive packets are joined.
+ */
+const FLAC_FRAME_SAMPLES = 4096;
+
 export class LpcmRemuxer {
   format?: LpcmFormat;
   private frames: { data: Uint8Array; samples: number; index: number }[] = [];
+  /** PCM of contiguous packets not yet turned into a FLAC frame. */
+  private pending: { parts: Uint8Array[]; samples: number; index: number; fmt: LpcmFormat } | null = null;
   private emittedFormat = '';
   private seq = 1;
 
@@ -160,22 +168,43 @@ export class LpcmRemuxer {
 
   reset(): void {
     this.frames = [];
+    this.pending = null;
   }
 
   push(pes: PesPacket): void {
     if (pes.pts === undefined) return;
     const fmt = parseLpcmHeader(pes.data);
     if (!fmt) return;
-    this.format = fmt;
     const samples = lpcmSampleCount(pes.data, fmt);
     if (samples <= 0) return;
     const rel = pes.pts - this.origin;
     if (rel < 0) return;
     const index = Math.round((rel * fmt.sampleRate) / VIDEO_TIMESCALE);
-    this.frames.push({ data: lpcmToFlacFrame(pes.data.subarray(4), fmt, samples, index), samples, index });
+    const pcm = pes.data.subarray(4, 4 + samples * fmt.storedChannels * (fmt.bitsPerSample / 8));
+    const p = this.pending;
+    const sameFormat = p && p.fmt.channels === fmt.channels && p.fmt.sampleRate === fmt.sampleRate && p.fmt.bitsPerSample === fmt.bitsPerSample;
+    if (p && sameFormat && Math.abs(index - (p.index + p.samples)) <= 2) {
+      p.parts.push(pcm);
+      p.samples += samples;
+    } else {
+      this.emitPending();
+      this.pending = { parts: [pcm], samples, index, fmt };
+    }
+    if (this.pending!.samples >= FLAC_FRAME_SAMPLES) this.emitPending();
   }
 
-  take(): Output {
+  private emitPending(): void {
+    const p = this.pending;
+    if (!p) return;
+    this.pending = null;
+    this.format = p.fmt;
+    const pcm = p.parts.length === 1 ? p.parts[0] : concatBytes(p.parts);
+    this.frames.push({ data: lpcmToFlacFrame(pcm, p.fmt, p.samples, p.index), samples: p.samples, index: p.index });
+  }
+
+  /** Emits complete frames; with `final`, also the partial one (end of file). */
+  take(final = false): Output {
+    if (final) this.emitPending();
     const out: Output = {};
     const fmt = this.format;
     if (!fmt || this.frames.length === 0) return out;

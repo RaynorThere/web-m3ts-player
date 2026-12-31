@@ -31,7 +31,7 @@ function remux(file: string, length = Infinity, tag: string) {
     }
   });
   const vo = v.take(true);
-  const ao = a.take();
+  const ao = a.take(true);
   if (vo.init) vParts.push(vo.init);
   if (vo.segment) vParts.push(vo.segment);
   if (ao.init) aParts.push(ao.init);
