@@ -4,6 +4,7 @@ import { HomeView } from './ui/home-view';
 import { installRemoteLog } from './debug/remote-log';
 import { driveSource, type DriveFile } from './drive/api';
 import { auth } from './drive/auth';
+import { runProbe } from './debug/probe';
 
 const app = document.getElementById('app')!;
 const params = new URLSearchParams(location.search);
@@ -56,5 +57,6 @@ function playUrl(src: string): void {
 }
 
 const src = params.get('src');
-if (src) playUrl(src);
+if (params.has('probe')) void runProbe(app, log);
+else if (src) playUrl(src);
 else home();
