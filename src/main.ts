@@ -66,6 +66,8 @@ if (import.meta.env.DEV || params.has('debug')) {
   Engine.noAudio = params.has('noaudio');
   if (Engine.trace) SubtitleRenderer.onDraw = log;
   document.addEventListener('keydown', (e) => log(`key ${e.keyCode} ${e.key}`), true);
+  window.addEventListener('focus', () => log('window focus'));
+  window.addEventListener('blur', () => log('window blur'));
   document.addEventListener('click', (e) => log(`click ${e.clientX},${e.clientY} ${(e.target as Element).tagName}.${(e.target as Element).className}`), true);
   let last = performance.now();
   let maxGap = 0;
@@ -113,7 +115,7 @@ if (import.meta.env.DEV || params.has('debug')) {
     }
     const tracks = p?.engine ? `audio=0x${p.engine.audioPid.toString(16)} subs=${(p.subtitlePid ?? -1) >= 0 ? '0x' + p.subtitlePid!.toString(16) : '-'} subPx=${painted} ` : '';
     log(
-      `status ${tracks}t=${v.currentTime.toFixed(1)} paused=${v.paused} ready=${v.readyState} ${player?.engine?.bufferInfo() ?? ''} ` +
+      `status focus=${document.hasFocus()}/${document.activeElement?.tagName ?? '-'} ${tracks}t=${v.currentTime.toFixed(1)} paused=${v.paused} ready=${v.readyState} ${player?.engine?.bufferInfo() ?? ''} ` +
         `dropped=${q?.droppedVideoFrames ?? '?'}/${q?.totalVideoFrames ?? '?'} raf=${frames}/10s maxGap=${maxGap.toFixed(0)}ms timer=${timerTicks}/10s maxGap=${timerGap.toFixed(0)}ms` +
         (v.error ? ` error=${v.error.code} ${v.error.message}` : ''),
     );

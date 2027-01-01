@@ -83,6 +83,8 @@ test.describe('synthetic fixture', () => {
     await waitForTime(page, 1);
     await press(page, KEY.green);
     await expect(page.locator('.menu')).not.toHaveClass(/hidden/);
+    // History entries are only added on real user input (Chrome skips others on Back).
+    await page.keyboard.press('x');
 
     await page.evaluate(() => history.back());
     await expect(page.locator('.menu')).toHaveClass(/hidden/);
@@ -100,6 +102,7 @@ test.describe('synthetic fixture', () => {
     await page.goto('/?probe');
     await page.goto('/');
     await expect(page.locator('.home')).toBeVisible();
+    await page.keyboard.press('x');
     await page.evaluate(() => history.back());
     await expect(page).toHaveURL(/\?probe/);
   });
