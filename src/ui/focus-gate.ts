@@ -4,20 +4,32 @@
  * the page. While the page has no focus, a full-screen layer asks for that click and swallows
  * it, so it cannot activate whatever happens to be under the pointer.
  */
-export function installFocusGate(): void {
+export function installFocusGate(log?: (msg: string) => void): void {
   const gate = document.createElement('div');
   gate.className = 'focus-gate hidden';
   gate.innerHTML = '<div>Kliknij kursorem pilota, aby sterować przyciskami</div>';
   document.body.appendChild(gate);
 
-  const update = () => gate.classList.toggle('hidden', document.hasFocus());
+  const update = () => {
+    const hide = document.hasFocus();
+    if (hide === gate.classList.contains('hidden')) return;
+    gate.classList.toggle('hidden', hide);
+    log?.(`focus gate ${hide ? 'hidden' : 'shown'}`);
+  };
   gate.addEventListener('click', (e) => {
     e.stopPropagation();
     e.preventDefault();
     gate.classList.add('hidden');
+    log?.('focus gate clicked');
   });
   window.addEventListener('focus', update);
-  // Short losses of focus (volume overlay, notifications) should not flash the layer.
-  window.addEventListener('blur', () => setTimeout(update, 1500));
-  update();
+  // Polled too: a page that never had focus gets no blur event, and hasFocus() can still be
+  // true while the script starts. The delay also keeps short losses of focus (volume overlay,
+  // notifications) from flashing the layer.
+  let lost = 0;
+  setInterval(() => {
+    if (document.hasFocus()) lost = 0;
+    else lost++;
+    if (lost === 0 || lost >= 2) update();
+  }, 1000);
 }

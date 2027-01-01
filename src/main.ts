@@ -129,7 +129,7 @@ if (import.meta.env.DEV || params.has('debug')) {
 
 if (import.meta.env.DEV) installRemoteCommands(log);
 installBackTrap();
-if (!params.has('probe')) installFocusGate();
+if (!params.has('probe')) installFocusGate(log);
 
 const src = params.get('src');
 if (params.has('probe')) void runProbe(app, log);

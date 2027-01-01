@@ -367,7 +367,15 @@ export class PlayerView {
       if (this.osd.classList.contains('hidden')) this.showOsd();
       else this.togglePlay();
     });
-    this.root.addEventListener('mousemove', () => this.showOsd());
+    // The Magic Remote pointer jitters: only a deliberate move shows the controls.
+    let anchor: { x: number; y: number } | null = null;
+    this.root.addEventListener('mousemove', (e) => {
+      if (!anchor || !this.osd.classList.contains('hidden')) anchor = { x: e.clientX, y: e.clientY };
+      else if (Math.hypot(e.clientX - anchor.x, e.clientY - anchor.y) > 40) {
+        anchor = null;
+        this.showOsd();
+      }
+    });
   }
 
   private exit(): void {
