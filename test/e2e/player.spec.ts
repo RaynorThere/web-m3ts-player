@@ -76,6 +76,33 @@ test.describe('synthetic fixture', () => {
     expect((await videoState(page)).error).toBeNull();
     expect(errors).toEqual([]);
   });
+
+  test('browser Back (the webOS remote) closes the menu instead of leaving the page', async ({ page }) => {
+    await page.goto('/?probe'); // some earlier page to go back to
+    await page.goto('/?src=/fixtures/synthetic.m2ts');
+    await waitForTime(page, 1);
+    await press(page, KEY.green);
+    await expect(page.locator('.menu')).not.toHaveClass(/hidden/);
+
+    await page.evaluate(() => history.back());
+    await expect(page.locator('.menu')).toHaveClass(/hidden/);
+    expect(page.url()).toContain('?src=');
+
+    // Again, with nothing open: the player (no list to return to) keeps playing.
+    await page.evaluate(() => history.back());
+    await page.waitForTimeout(500);
+    expect(page.url()).toContain('?src=');
+    const t = (await videoState(page)).t;
+    await waitForTime(page, t + 0.5);
+  });
+
+  test('browser Back on the top-level list leaves the page', async ({ page }) => {
+    await page.goto('/?probe');
+    await page.goto('/');
+    await expect(page.locator('.home')).toBeVisible();
+    await page.evaluate(() => history.back());
+    await expect(page).toHaveURL(/\?probe/);
+  });
 });
 
 test.describe('local Blu-ray sample', () => {
