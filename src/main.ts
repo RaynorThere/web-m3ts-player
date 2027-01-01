@@ -6,6 +6,7 @@ import { driveSource, type DriveFile } from './drive/api';
 import { auth } from './drive/auth';
 import { runProbe } from './debug/probe';
 import { installBackTrap } from './ui/back-trap';
+import { installFocusGate } from './ui/focus-gate';
 import { Engine } from './player/engine';
 import { SubtitleRenderer } from './ui/subtitles';
 import { installRemoteCommands } from './debug/remote-cmd';
@@ -128,6 +129,7 @@ if (import.meta.env.DEV || params.has('debug')) {
 
 if (import.meta.env.DEV) installRemoteCommands(log);
 installBackTrap();
+if (!params.has('probe')) installFocusGate();
 
 const src = params.get('src');
 if (params.has('probe')) void runProbe(app, log);

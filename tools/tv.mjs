@@ -5,7 +5,7 @@
 //   node tools/tv.mjs pair <tv-ip>        shows a pairing prompt on the TV (accept with the remote)
 //   node tools/tv.mjs info                model / webOS version
 //   node tools/tv.mjs open <url>          opens the URL in the TV browser (a new tab each time)
-//   node tools/tv.mjs close [appId]       closes the TV browser (or another app)
+//   node tools/tv.mjs close               leaves the foreground app (EXIT button)
 //   node tools/tv.mjs key <NAME> [...]    presses remote buttons (UP DOWN LEFT RIGHT ENTER BACK
 //                                         RED GREEN YELLOW BLUE PLAY PAUSE ...); "wait:<ms>" pauses
 //   node tools/tv.mjs call <uri> [json]   raw SSAP request
@@ -139,8 +139,9 @@ try {
     console.log(JSON.stringify(await ssap.request('ssap://system.launcher/open', { target: args[0] })));
     ssap.close();
   } else if (cmd === 'close') {
+    // system.launcher/close goes unanswered for the browser: press EXIT instead.
     const ssap = await session();
-    console.log(JSON.stringify(await ssap.request('ssap://system.launcher/close', { id: args[0] ?? 'com.webos.app.browser' })));
+    await pressKeys(ssap, ['EXIT']);
     ssap.close();
   } else if (cmd === 'key') {
     const ssap = await session();
@@ -151,7 +152,7 @@ try {
     console.log(JSON.stringify(await ssap.request(args[0], args[1] ? JSON.parse(args[1]) : {}), null, 2));
     ssap.close();
   } else {
-    console.log('usage: node tools/tv.mjs pair <ip> | info | open <url> | close [appId] | key <NAME...> | call <uri> [json]');
+    console.log('usage: node tools/tv.mjs pair <ip> | info | open <url> | close | key <NAME...> | call <uri> [json]');
   }
 } catch (e) {
   console.error(e.message);

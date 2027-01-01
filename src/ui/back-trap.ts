@@ -47,7 +47,4 @@ export function installBackTrap(): void {
       history.go(-(now + 1)); // to the page before this one
     }
   });
-
-  // Take keyboard focus, so the first remote key after opening the page reaches it.
-  window.focus();
 }

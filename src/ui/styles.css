@@ -97,3 +97,13 @@ button { font: inherit; color: inherit; }
 
 .probe { padding: 4vh 4vw; color: #eee; }
 .probe pre { font-size: 2.2vh; white-space: pre-wrap; }
+
+.focus-gate {
+  position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-start; justify-content: center;
+  background: rgba(0, 0, 0, 0.35); cursor: pointer;
+}
+.focus-gate > div {
+  margin-top: 6vh; background: var(--panel); padding: 2vh 3vw; border-radius: 1vh; font-size: 3vh;
+  box-shadow: 0 0 0 0.3vh var(--accent);
+}
+.focus-gate.hidden { display: none; }
