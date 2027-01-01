@@ -4,7 +4,8 @@
 //
 //   node tools/tv.mjs pair <tv-ip>        shows a pairing prompt on the TV (accept with the remote)
 //   node tools/tv.mjs info                model / webOS version
-//   node tools/tv.mjs open <url>          opens the URL in the TV browser
+//   node tools/tv.mjs open <url>          opens the URL in the TV browser (a new tab each time)
+//   node tools/tv.mjs close [appId]       closes the TV browser (or another app)
 //   node tools/tv.mjs key <NAME> [...]    presses remote buttons (UP DOWN LEFT RIGHT ENTER BACK
 //                                         RED GREEN YELLOW BLUE PLAY PAUSE ...); "wait:<ms>" pauses
 //   node tools/tv.mjs call <uri> [json]   raw SSAP request
@@ -62,6 +63,12 @@ class Ssap {
     const id = `m${++this.n}`;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, waitRegistered });
+      // Pairing waits for the user; anything else the TV leaves unanswered should not hang.
+      if (!waitRegistered) {
+        setTimeout(() => {
+          if (this.pending.delete(id)) reject(new Error(`no answer to ${uri}`));
+        }, 10_000);
+      }
       this.ws.send(JSON.stringify({ id, type, ...(uri ? { uri } : {}), payload: payload ?? {} }));
     });
   }
@@ -131,6 +138,10 @@ try {
     const ssap = await session();
     console.log(JSON.stringify(await ssap.request('ssap://system.launcher/open', { target: args[0] })));
     ssap.close();
+  } else if (cmd === 'close') {
+    const ssap = await session();
+    console.log(JSON.stringify(await ssap.request('ssap://system.launcher/close', { id: args[0] ?? 'com.webos.app.browser' })));
+    ssap.close();
   } else if (cmd === 'key') {
     const ssap = await session();
     await pressKeys(ssap, args);
@@ -140,9 +151,10 @@ try {
     console.log(JSON.stringify(await ssap.request(args[0], args[1] ? JSON.parse(args[1]) : {}), null, 2));
     ssap.close();
   } else {
-    console.log('usage: node tools/tv.mjs pair <ip> | info | open <url> | key <NAME...> | call <uri> [json]');
+    console.log('usage: node tools/tv.mjs pair <ip> | info | open <url> | close [appId] | key <NAME...> | call <uri> [json]');
   }
 } catch (e) {
   console.error(e.message);
   process.exitCode = 1;
 }
+process.exit(); // open sockets would otherwise keep Node alive after an error
