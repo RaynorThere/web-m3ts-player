@@ -319,8 +319,10 @@ export class Engine {
     for (let i = 0; i < 8; i++) {
       pos = Math.max(lo, Math.min(hi - PROBE, pos));
       const t = await this.probeTime(pos, signal);
+      if (Engine.trace) this.log(`locate ${want.toFixed(2)}: probe ${pos} -> ${t?.toFixed(2)} [${lo}, ${hi}]`);
       if (t === null) break;
-      if (t <= want && t > want - 2.5) return pos;
+      // Anything a little before the target will do: playback starts at the next keyframe.
+      if (t <= target - 0.3 && t > target - 4) return pos;
       if (t > want) {
         hi = pos;
         hiT = t;
@@ -334,7 +336,10 @@ export class Engine {
       if (Math.abs(next - pos) < 188 * 64) break;
       pos = next;
     }
-    return lo;
+    if (lo > 0 || hi >= this.size) return lo;
+    // Every probe landed after the target: step back about 3 s of data from the closest one.
+    const bytesPerSecond = this.size / Math.max(1, this.duration);
+    return Math.max(0, Math.floor(hi - 3 * bytesPerSecond));
   }
 
   private onSeeking = (): void => {
