@@ -32,6 +32,13 @@ export const prefs = {
   set subtitleIndex(v: number) {
     write('m2ts.subtitleIndex', v);
   },
+  /** Label of the preferred quality variant ('' = original). */
+  get quality(): string {
+    return read('m2ts.quality', '');
+  },
+  set quality(v: string) {
+    write('m2ts.quality', v);
+  },
 };
 
 type Positions = Record<string, { t: number; d: number; at: number }>;

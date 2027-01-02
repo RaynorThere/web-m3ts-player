@@ -5,10 +5,11 @@ import { execFileSync } from 'node:child_process';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const FIXTURE = join(ROOT, 'test', 'fixtures', 'synthetic.m2ts');
+const FIXTURE_AAC = join(ROOT, 'test', 'fixtures', 'synthetic [240p].m2ts');
 const SAMPLE = join(ROOT, 'samples', 'EP1.m2ts');
 
 test.beforeAll(() => {
-  if (!existsSync(FIXTURE)) execFileSync('node', [join(ROOT, 'tools', 'make-fixtures.mjs')], { stdio: 'inherit' });
+  if (!existsSync(FIXTURE) || !existsSync(FIXTURE_AAC)) execFileSync('node', [join(ROOT, 'tools', 'make-fixtures.mjs')], { stdio: 'inherit' });
 });
 
 /** Sends a key with an explicit keyCode (needed for TV remote codes such as 405). */
@@ -20,7 +21,15 @@ async function press(page: Page, keyCode: number): Promise<void> {
   }, keyCode);
 }
 
-const KEY = { left: 37, up: 38, right: 39, down: 40, ok: 13, back: 461, yellow: 405, green: 404 };
+const KEY = { left: 37, up: 38, right: 39, down: 40, ok: 13, back: 461, red: 403, yellow: 405, green: 404 };
+
+const SRC_ORIGINAL = `src=${encodeURIComponent('/fixtures/synthetic.m2ts')}`;
+const SRC_240P = `src=${encodeURIComponent('/fixtures/synthetic [240p].m2ts')}`;
+
+/** Buffered ranges per SourceBuffer, as the engine reports them. */
+async function bufferInfo(page: Page): Promise<string> {
+  return page.evaluate(() => (window as unknown as { __player: { engine: { bufferInfo(): string } } }).__player.engine.bufferInfo());
+}
 
 async function videoState(page: Page) {
   return page.evaluate(() => {
@@ -96,6 +105,46 @@ test.describe('synthetic fixture', () => {
     expect(page.url()).toContain('?src=');
     const t = (await videoState(page)).t;
     await waitForTime(page, t + 0.5);
+  });
+
+  test('plays a variant with AAC audio', async ({ page }) => {
+    const errors = collectErrors(page);
+    await page.goto(`/?${SRC_240P}`);
+    await waitForTime(page, 2);
+    expect(await page.evaluate(() => document.querySelector('video')!.videoHeight)).toBe(240);
+    expect(await bufferInfo(page)).toMatch(/a=\[\d/);
+    // Second AAC track.
+    await press(page, KEY.yellow);
+    await expect(page.locator('.menu li')).toHaveCount(2);
+    await expect(page.locator('.menu li').first()).toContainText('AAC stereo 48 kHz');
+    await press(page, KEY.down);
+    await press(page, KEY.ok);
+    await expect(page.locator('.toast')).toContainText('Audio 2');
+    const before = (await videoState(page)).t;
+    await waitForTime(page, before + 1);
+    expect(errors).toEqual([]);
+  });
+
+  test('switches quality with the red key and remembers it', async ({ page }) => {
+    const errors = collectErrors(page);
+    await page.goto(`/?${SRC_ORIGINAL}&${SRC_240P}`);
+    await waitForTime(page, 3);
+    expect(await page.evaluate(() => document.querySelector('video')!.videoHeight)).toBe(360);
+    await press(page, KEY.red);
+    await expect(page.locator('.menu li')).toHaveText(['● Oryginał', '240p']);
+    const before = (await videoState(page)).t;
+    await press(page, KEY.down);
+    await press(page, KEY.ok);
+    await expect(page.locator('.toast')).toContainText('Jakość: 240p');
+    await expect.poll(() => page.evaluate(() => document.querySelector('video')!.videoHeight)).toBe(240);
+    // Continues where it was, not from the start.
+    await waitForTime(page, before + 0.5);
+    expect(await page.evaluate(() => localStorage.getItem('m2ts.quality'))).toBe('"240p"');
+
+    // The next start picks the remembered quality.
+    await page.reload();
+    await expect.poll(() => page.evaluate(() => document.querySelector('video')?.videoHeight ?? 0), { timeout: 30_000 }).toBe(240);
+    expect(errors).toEqual([]);
   });
 
   test('browser Back on the top-level list leaves the page', async ({ page }) => {

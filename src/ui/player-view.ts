@@ -29,7 +29,19 @@ export interface PlayerViewOptions {
   /** Next episode, offered when this one ends. */
   next?: { title: string; play: () => void };
   log?: (msg: string) => void;
+  /** Quality variants of this episode, best first (see library/variants.ts). */
+  qualities?: { label: string; size?: number }[];
+  /** Index of the variant being played. */
+  quality?: number;
+  /** Switch to another variant, continuing at `t` seconds. */
+  onQuality?: (index: number, t: number) => void;
+  /** Start here instead of the remembered position (after a quality switch). */
+  startAt?: number;
 }
+
+/** Buffer underruns within this window that suggest a lower quality. */
+const STALL_WINDOW = 120_000;
+const STALLS_FOR_HINT = 2;
 
 export class PlayerView {
   readonly root: HTMLElement;
@@ -54,6 +66,10 @@ export class PlayerView {
   private toastTimer = 0;
   private lastSave = 0;
   private nextTimer = 0;
+  private lastSeekAt = 0;
+  private everPlayed = false;
+  private stalls: number[] = [];
+  private hinted = false;
 
   constructor(host: HTMLElement, source: ByteSource, private opts: PlayerViewOptions) {
     this.root = document.createElement('div');
@@ -70,6 +86,7 @@ export class PlayerView {
           <span class="spacer"></span>
           <button data-act="audio" class="ctl">Audio</button>
           <button data-act="subs" class="ctl">Napisy</button>
+          <button data-act="quality" class="ctl">Jakość</button>
           <button data-act="exit" class="ctl">Lista</button>
         </div>
       </div>
@@ -87,8 +104,12 @@ export class PlayerView {
     for (const name of ['buffered', 'played', 'seek-label', 'time', 'osd-title', 'progress']) this.els[name] = q(`.${name}`);
     this.els['osd-title'].textContent = opts.title;
     this.controls = Array.from(this.root.querySelectorAll<HTMLElement>('.ctl'));
-    if (!opts.onExit) this.controls = this.controls.filter((c) => c.dataset.act !== 'exit');
-    this.root.querySelector('[data-act="exit"]')?.classList.toggle('hidden', !opts.onExit);
+    const hide = (act: string, hidden: boolean) => {
+      if (hidden) this.controls = this.controls.filter((c) => c.dataset.act !== act);
+      this.root.querySelector(`[data-act="${act}"]`)?.classList.toggle('hidden', hidden);
+    };
+    hide('exit', !opts.onExit);
+    hide('quality', !this.hasQualities);
 
     this.subs = new SubtitleRenderer(this.video, q<HTMLCanvasElement>('canvas'));
     this.engine = new Engine(this.video, source, {
@@ -100,8 +121,15 @@ export class PlayerView {
 
     this.bindPointer();
     document.addEventListener('keydown', this.onKey);
-    this.video.addEventListener('waiting', () => this.spinner.classList.remove('hidden'));
-    this.video.addEventListener('playing', () => this.spinner.classList.add('hidden'));
+    this.video.addEventListener('waiting', () => {
+      this.spinner.classList.remove('hidden');
+      this.onStall();
+    });
+    this.video.addEventListener('seeking', () => (this.lastSeekAt = performance.now()));
+    this.video.addEventListener('playing', () => {
+      this.everPlayed = true;
+      this.spinner.classList.add('hidden');
+    });
     this.video.addEventListener('canplay', () => this.spinner.classList.add('hidden'));
     this.video.addEventListener('play', () => this.updatePlayButton());
     this.video.addEventListener('pause', () => this.updatePlayButton());
@@ -119,10 +147,16 @@ export class PlayerView {
       this.fail('Nie udało się otworzyć pliku', e);
       return;
     }
-    const resume = loadPosition(this.opts.key);
-    if (resume > 30 && resume < this.engine.duration - 60) {
-      this.video.currentTime = resume;
-      this.toast(`Wznowiono od ${formatTime(resume)}`);
+    const { startAt, qualities, quality } = this.opts;
+    if (startAt !== undefined) {
+      if (startAt > 1) this.video.currentTime = Math.min(startAt, this.engine.duration - 1);
+      if (qualities && quality !== undefined) this.toast(`Jakość: ${qualities[quality].label}`);
+    } else {
+      const resume = loadPosition(this.opts.key);
+      if (resume > 30 && resume < this.engine.duration - 60) {
+        this.video.currentTime = resume;
+        this.toast(`Wznowiono od ${formatTime(resume)}`);
+      }
     }
     this.video.play().catch(() => this.showOsd(true));
   }
@@ -191,9 +225,43 @@ export class PlayerView {
     }
   }
 
-  private openMenu(kind: 'audio' | 'subs'): void {
+  private get hasQualities(): boolean {
+    return (this.opts.qualities?.length ?? 0) > 1 && !!this.opts.onQuality;
+  }
+
+  /** Suggests a lower quality when playback keeps running out of data. */
+  private onStall(): void {
+    const now = performance.now();
+    if (!this.everPlayed || this.video.seeking || now - this.lastSeekAt < 5000) return;
+    this.stalls = this.stalls.filter((t) => now - t < STALL_WINDOW).concat(now);
+    this.opts.log?.(`stall #${this.stalls.length} at ${this.video.currentTime.toFixed(1)}s`);
+    const q = this.opts.quality ?? 0;
+    if (this.hinted || this.stalls.length < STALLS_FOR_HINT || !this.hasQualities || q >= this.opts.qualities!.length - 1) return;
+    this.hinted = true;
+    this.toast('Łącze nie nadąża – wybierz niższą jakość (czerwony przycisk lub „Jakość”)', 8000);
+  }
+
+  private qualityDetail(size?: number): string {
+    if (!size) return '';
+    const d = this.engine.duration;
+    const rate = d > 0 ? `, ~${((size * 8) / d / 1e6).toFixed(1)} Mb/s` : '';
+    return ` – ${(size / 1e9).toFixed(2)} GB${rate}`;
+  }
+
+  private openMenu(kind: 'audio' | 'subs' | 'quality'): void {
     const h2 = this.menu.querySelector('h2')!;
-    if (kind === 'audio') {
+    if (kind === 'quality') {
+      if (!this.hasQualities) return;
+      h2.textContent = 'Jakość';
+      const current = this.opts.quality ?? 0;
+      this.menuItems = this.opts.qualities!.map((q, i) => ({
+        label: `${q.label}${this.qualityDetail(q.size)}`,
+        selected: i === current,
+        run: () => {
+          if (i !== current) this.opts.onQuality!(i, this.pendingSeek ?? this.video.currentTime);
+        },
+      }));
+    } else if (kind === 'audio') {
       h2.textContent = 'Ścieżka dźwiękowa';
       this.menuItems = this.engine.audioTracks.map((a) => ({
         label: a.supported ? a.label : `${a.label} (nieobsługiwana)`,
@@ -294,6 +362,9 @@ export class PlayerView {
       case 'green':
         this.openMenu('subs');
         return;
+      case 'red':
+        this.openMenu('quality');
+        return;
     }
 
     if (this.menuOpen) {
@@ -347,6 +418,7 @@ export class PlayerView {
     if (act === 'play') this.togglePlay();
     else if (act === 'audio') this.openMenu('audio');
     else if (act === 'subs') this.openMenu('subs');
+    else if (act === 'quality') this.openMenu('quality');
     else if (act === 'exit') this.exit();
   }
 
@@ -467,11 +539,11 @@ export class PlayerView {
     ].join('\n');
   }
 
-  private toast(msg: string): void {
+  private toast(msg: string, ms = 3000): void {
     this.toastEl.textContent = msg;
     this.toastEl.classList.remove('hidden');
     clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => this.toastEl.classList.add('hidden'), 3000);
+    this.toastTimer = window.setTimeout(() => this.toastEl.classList.add('hidden'), ms);
   }
 
   private fail(msg: string, e?: unknown): void {

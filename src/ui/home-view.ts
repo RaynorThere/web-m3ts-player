@@ -9,9 +9,10 @@ import { pickFiles } from '../drive/picker';
 import { driveMode } from '../config';
 import { keyAction } from './keys';
 import { watchedFraction } from './storage';
+import { groupVariants, ORIGINAL_LABEL, type Episode } from '../library/variants';
 
 export interface HomeCallbacks {
-  play(file: DriveFile, playlist: DriveFile[]): void;
+  play(episode: Episode<DriveFile>, playlist: Episode<DriveFile>[]): void;
 }
 
 interface Entry {
@@ -101,8 +102,9 @@ export class HomeView {
       this.setStatus('Brak odcinków. Użyj „Dodaj z Dysku” (najwygodniej na komputerze), aby wskazać pliki .m2ts.');
       return;
     }
-    this.setStatus(`Odcinków: ${[...groups.values()].reduce((a, g) => a + g.files.length, 0)}`);
-    for (const g of groups.values()) this.renderList(g.title, g.files.sort(natural));
+    let count = 0;
+    for (const g of groups.values()) count += this.renderList(g.title, g.files);
+    this.setStatus(`Odcinków: ${count}`);
   }
 
   /** drive.readonly mode: browse folders. */
@@ -119,7 +121,7 @@ export class HomeView {
     if (current) ul.appendChild(this.item('⬑ Wyżej', '', () => this.up()));
     for (const f of folders.sort(natural)) ul.appendChild(this.item(`📁 ${f.name}`, '', () => this.enter(f)));
     this.content.appendChild(ul);
-    if (videos.length) this.renderList('', videos.sort(natural));
+    if (videos.length) this.renderList('', videos);
   }
 
   private enter(f: DriveFile): void {
@@ -134,7 +136,8 @@ export class HomeView {
     void this.refresh();
   }
 
-  private renderList(title: string, files: DriveFile[]): void {
+  /** Renders episodes (quality variants grouped into one entry); returns how many. */
+  private renderList(title: string, files: DriveFile[]): number {
     if (title) {
       const h = document.createElement('h2');
       h.textContent = title;
@@ -143,9 +146,14 @@ export class HomeView {
     }
     const ul = document.createElement('ul');
     ul.className = 'list';
-    for (const f of files) {
-      const li = this.item(f.name, fmtSize(f.size), () => this.cb.play(f, files));
-      const frac = watchedFraction(`drive:${f.id}`);
+    const episodes = groupVariants(files, (f) => f.name, (f) => f.size, (f) => f.parents?.[0] ?? '');
+    episodes.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+    for (const ep of episodes) {
+      const [best, ...smaller] = ep.variants;
+      const extra = smaller.length ? ` · też ${smaller.map((v) => v.label).join(', ')}` : '';
+      const label = best.label === ORIGINAL_LABEL ? '' : ` · ${best.label}`;
+      const li = this.item(ep.name, `${fmtSize(best.size)}${label}${extra}`, () => this.cb.play(ep, episodes));
+      const frac = watchedFraction(`drive:${best.item.id}`);
       if (frac > 0) {
         const bar = document.createElement('div');
         bar.className = 'bar';
@@ -155,6 +163,7 @@ export class HomeView {
       ul.appendChild(li);
     }
     this.content.appendChild(ul);
+    return episodes.length;
   }
 
   private item(name: string, meta: string, run: () => void): HTMLLIElement {

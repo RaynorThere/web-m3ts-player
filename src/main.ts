@@ -10,6 +10,8 @@ import { installFocusGate } from './ui/focus-gate';
 import { Engine } from './player/engine';
 import { SubtitleRenderer } from './ui/subtitles';
 import { installRemoteCommands } from './debug/remote-cmd';
+import { groupVariants, pickVariant, ORIGINAL_LABEL, type Episode } from './library/variants';
+import { prefs } from './ui/storage';
 
 const app = document.getElementById('app')!;
 const params = new URLSearchParams(location.search);
@@ -27,10 +29,16 @@ function show<T extends { destroy(): void }>(view: T): T {
 }
 
 function home(): void {
-  show(new HomeView(app, { play: (f, list) => void playDrive(f, list) }));
+  show(new HomeView(app, { play: (ep, list) => void playDrive(ep, list) }));
 }
 
-async function playDrive(file: DriveFile, playlist: DriveFile[]): Promise<void> {
+/** Remembers the chosen quality for the next episodes ('' = original). */
+function rememberQuality(label: string): void {
+  prefs.quality = label === ORIGINAL_LABEL ? '' : label;
+}
+
+/** Plays an episode; `variant`/`startAt` are given when switching quality mid-playback. */
+async function playDrive(ep: Episode<DriveFile>, playlist: Episode<DriveFile>[], variant?: number, startAt?: number): Promise<void> {
   try {
     // Called from a key/click handler, so Google's popup is allowed if a refresh is needed.
     await auth.ensure(EPISODE_TOKEN_SECONDS);
@@ -38,25 +46,54 @@ async function playDrive(file: DriveFile, playlist: DriveFile[]): Promise<void> 
     alert(`Logowanie nieudane: ${e instanceof Error ? e.message : e}`);
     return;
   }
-  const index = playlist.findIndex((f) => f.id === file.id);
+  const quality = variant ?? pickVariant(ep, prefs.quality);
+  const file = ep.variants[quality].item;
+  const index = playlist.indexOf(ep);
   const next = index >= 0 ? playlist[index + 1] : undefined;
   const view = show(
     new PlayerView(app, driveSource(file), {
-      title: file.name,
-      key: `drive:${file.id}`,
+      title: ep.name,
+      // The position belongs to the episode, whichever quality is playing.
+      key: `drive:${ep.variants[0].item.id}`,
       log,
       onExit: home,
       next: next ? { title: next.name, play: () => void playDrive(next, playlist) } : undefined,
+      qualities: ep.variants.map((v) => ({ label: v.label, size: v.size })),
+      quality,
+      startAt,
+      onQuality: (i, t) => {
+        rememberQuality(ep.variants[i].label);
+        void playDrive(ep, playlist, i, t);
+      },
     }),
   );
   (window as unknown as { __player: PlayerView }).__player = view;
   void view.start();
 }
 
-/** Dev/testing entry: ?src=<url of an .m2ts served with Range support>. */
-function playUrl(src: string): void {
-  const name = decodeURIComponent(src.split('/').pop() ?? src);
-  const view = show(new PlayerView(app, new HttpSource(src, name), { title: name, key: `url:${src}`, log }));
+/**
+ * Dev/testing entry: ?src=<url of an .m2ts served with Range support>. Several `src` parameters
+ * are quality variants of one episode (named like "EP1 [720p].m2ts").
+ */
+function playUrl(srcs: string[], variant?: number, startAt?: number): void {
+  const nameOf = (src: string) => decodeURIComponent(src.split('/').pop() ?? src);
+  const [ep] = groupVariants(srcs, nameOf, () => undefined);
+  const quality = variant ?? pickVariant(ep, prefs.quality);
+  const src = ep.variants[quality].item;
+  const view = show(
+    new PlayerView(app, new HttpSource(src, nameOf(src)), {
+      title: ep.name,
+      key: `url:${ep.variants[0].item}`,
+      log,
+      qualities: ep.variants.map((v) => ({ label: v.label })),
+      quality,
+      startAt,
+      onQuality: (i, t) => {
+        rememberQuality(ep.variants[i].label);
+        playUrl(srcs, i, t);
+      },
+    }),
+  );
   (window as unknown as { __player: PlayerView }).__player = view;
   void view.start();
 }
@@ -131,7 +168,7 @@ if (import.meta.env.DEV) installRemoteCommands(log);
 installBackTrap();
 if (!params.has('probe')) installFocusGate(log);
 
-const src = params.get('src');
+const srcs = params.getAll('src');
 if (params.has('probe')) void runProbe(app, log);
-else if (src) playUrl(src);
+else if (srcs.length) playUrl(srcs);
 else home();
