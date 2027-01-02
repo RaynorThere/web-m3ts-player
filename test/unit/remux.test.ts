@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { LpcmRemuxer, VideoRemuxer, concatBytes } from '../../src/remux/remuxer';
-import { demuxFile, ensureFixture, FIXTURE, OUT, run, SAMPLE } from './helpers';
+import { AacRemuxer, LpcmRemuxer, VideoRemuxer, concatBytes } from '../../src/remux/remuxer';
+import { demuxFile, ensureFixture, FIXTURE, FIXTURE_AAC, OUT, run, SAMPLE } from './helpers';
 
 function remux(file: string, length = Infinity, tag: string) {
   const { tracks, packets } = demuxFile(file, 0, length);
@@ -11,7 +11,7 @@ function remux(file: string, length = Infinity, tag: string) {
   const firstVideo = packets.find((p) => p.pid === video.pid)!;
   const origin = Math.min(firstVideo.dts!, packets.find((p) => p.pid === audio.pid)!.pts!);
   const v = new VideoRemuxer(origin);
-  const a = new LpcmRemuxer(origin);
+  const a = audio.codec === 'lpcm' ? new LpcmRemuxer(origin) : new AacRemuxer(origin);
   const vParts: Uint8Array[] = [];
   const aParts: Uint8Array[] = [];
   let mime = { video: '', audio: '' };
@@ -36,6 +36,8 @@ function remux(file: string, length = Infinity, tag: string) {
   if (vo.segment) vParts.push(vo.segment);
   if (ao.init) aParts.push(ao.init);
   if (ao.segment) aParts.push(ao.segment);
+  if (vo.mime) mime.video = vo.mime;
+  if (ao.mime) mime.audio = ao.mime;
   const vFile = join(OUT, `${tag}-video.mp4`);
   const aFile = join(OUT, `${tag}-audio.mp4`);
   writeFileSync(vFile, concatBytes(vParts));
@@ -69,6 +71,31 @@ describe('synthetic fixture', () => {
     const out = md5(['-i', r.aFile, '-map', '0:a', '-c:a', 'pcm_s16le']);
     const src = md5(['-i', FIXTURE, '-map', '0:a:0', '-c:a', 'pcm_s16le']);
     expect(out).toBe(src);
+  });
+});
+
+describe('AAC variant (x264 + AAC in m2ts mode, as made by make-variants)', () => {
+  let r: ReturnType<typeof remux>;
+  beforeAll(() => {
+    ensureFixture();
+    r = remux(FIXTURE_AAC, Infinity, 'synthetic-aac');
+  });
+
+  it('finds H.264 + 2 private-data (AAC) tracks', () => {
+    expect(r.tracks.map((t) => t.codec)).toEqual(['h264', 'private', 'private']);
+    expect(r.mime.audio).toBe('audio/mp4; codecs="mp4a.40.2"');
+  });
+
+  it('audio decodes to the same PCM as the source AAC', () => {
+    expect(run('ffmpeg', ['-v', 'error', '-i', r.aFile, '-f', 'null', '-']).trim()).toBe('');
+    const md5 = (args: string[]) => run('ffmpeg', ['-v', 'error', ...args, '-f', 'md5', '-']).trim();
+    const out = md5(['-i', r.aFile, '-map', '0:a', '-c:a', 'pcm_s16le']);
+    const src = md5(['-i', FIXTURE_AAC, '-map', '0:a:0', '-c:a', 'pcm_s16le']);
+    expect(out).toBe(src);
+  });
+
+  it('video decodes without errors', () => {
+    expect(run('ffmpeg', ['-v', 'error', '-i', r.vFile, '-f', 'null', '-']).trim()).toBe('');
   });
 });
 

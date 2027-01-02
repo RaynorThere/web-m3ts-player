@@ -62,6 +62,9 @@ const CODECS: Record<number, [TrackKind, string]> = {
   0xa1: ['audio', 'eac3'],
   0xa2: ['audio', 'dts-hd'],
   0x0f: ['audio', 'aac'],
+  // PES private data: ffmpeg's m2ts mode stores AAC this way, without descriptors. The engine
+  // checks the payload (ADTS) before offering such a track.
+  0x06: ['audio', 'private'],
   0x03: ['audio', 'mp2'],
   0x04: ['audio', 'mp2'],
   0x90: ['subtitle', 'pgs'],
@@ -277,12 +280,14 @@ export class TsDemuxer {
       const pid = ((d[i + 1] & 0x1f) << 8) | d[i + 2];
       const esInfoLength = ((d[i + 3] & 0x0f) << 8) | d[i + 4];
       let language: string | undefined;
+      let [kind, codec] = describeStream(streamType);
       for (let j = i + 5; j + 2 <= i + 5 + esInfoLength; j += 2 + d[j + 1]) {
         if (d[j] === 0x0a && d[j + 1] >= 3) {
           language = String.fromCharCode(d[j + 2], d[j + 3], d[j + 4]).replace(/\0/g, '').trim() || undefined;
         }
+        // DVB subtitles / teletext / VBI in private data are not audio.
+        if (streamType === 0x06 && (d[j] === 0x59 || d[j] === 0x56 || d[j] === 0x45)) kind = 'other';
       }
-      const [kind, codec] = describeStream(streamType);
       if (kind !== 'other') tracks.push({ pid, streamType, kind, codec, language });
       i += 5 + esInfoLength;
     }

@@ -24,3 +24,15 @@ ffmpeg([
   join(out, 'synthetic.m2ts'),
 ]);
 console.log('Wrote test/fixtures/synthetic.m2ts');
+
+// A lower-quality variant of the same clip, encoded like tools/make-variants.mjs does
+// (x264 + AAC in m2ts mode): tests AAC audio and switching quality.
+ffmpeg([
+  '-i', join(out, 'synthetic.m2ts'),
+  '-map', '0:v', '-map', '0:a',
+  '-vf', 'scale=-2:240', '-c:v', 'libx264', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-g', '48', '-crf', '28',
+  '-c:a', 'aac', '-b:a', '96k',
+  '-f', 'mpegts', '-mpegts_m2ts_mode', '1',
+  join(out, 'synthetic [240p].m2ts'),
+]);
+console.log('Wrote test/fixtures/synthetic [240p].m2ts');

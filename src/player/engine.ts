@@ -6,8 +6,9 @@
 
 import type { ByteSource } from '../io/source';
 import { TsDemuxer, type PesPacket, type TsTrack } from '../ts/demuxer';
-import { LpcmRemuxer, VideoRemuxer, VIDEO_TIMESCALE, type Output } from '../remux/remuxer';
+import { AacRemuxer, LpcmRemuxer, VideoRemuxer, VIDEO_TIMESCALE, type Output } from '../remux/remuxer';
 import { parseLpcmHeader, lpcmDescription } from '../codec/lpcm';
+import { aacDescription, parseAdts } from '../codec/aac';
 import { PgsTrack } from '../pgs/pgs';
 
 export interface AudioTrackInfo {
@@ -42,7 +43,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Serialises appends/removes on a SourceBuffer. */
 class BufferQueue {
-  constructor(public sb: SourceBuffer) {}
+  constructor(public sb: SourceBuffer, private mime: string) {}
   private wait(): Promise<void> {
     if (!this.sb.updating) return Promise.resolve();
     return new Promise((resolve, reject) => {
@@ -64,6 +65,13 @@ class BufferQueue {
     await this.wait();
     this.sb.appendBuffer(data as BufferSource);
     await this.wait();
+  }
+  /** Switches the codec of a SourceBuffer (e.g. FLAC → AAC on another audio track). */
+  async changeType(mime: string): Promise<void> {
+    if (mime === this.mime) return;
+    await this.wait();
+    this.sb.changeType(mime);
+    this.mime = mime;
   }
   async remove(start: number, end: number): Promise<void> {
     if (end <= start) return;
@@ -90,7 +98,7 @@ export class Engine {
   private audio?: BufferQueue;
   private demuxer = new TsDemuxer();
   private vRemux!: VideoRemuxer;
-  private aRemux!: LpcmRemuxer;
+  private aRemux!: LpcmRemuxer | AacRemuxer;
   private readPos = 0;
   private generation = 0;
   private abort?: AbortController;
@@ -117,7 +125,12 @@ export class Engine {
     this.size = await this.source.size();
     const head = await this.readRaw(0, Math.min(this.size, CHUNK));
     const info = this.scan(head, 0);
-    this.tracks = info.tracks;
+    // Private-data streams count as audio only when they carry AAC (ADTS).
+    this.tracks = info.tracks.flatMap((t) => {
+      if (t.codec !== 'private') return [t];
+      const first = info.firstByPid.get(t.pid);
+      return first && parseAdts(first.data) ? [{ ...t, codec: 'aac' }] : [];
+    });
     const video = this.tracks.find((t) => t.kind === 'video');
     if (!video) throw new Error('Nie znaleziono ścieżki wideo');
     if (video.codec !== 'h264') throw new Error(`Nieobsługiwany kodek wideo: ${video.codec}`);
@@ -139,15 +152,16 @@ export class Engine {
       .map((t) => {
         const first = info.firstByPid.get(t.pid);
         const fmt = t.codec === 'lpcm' && first ? parseLpcmHeader(first.data) : null;
+        const adts = t.codec === 'aac' && first ? parseAdts(first.data) : null;
         const index = ++audioIndex;
-        const desc = fmt ? lpcmDescription(fmt) : t.codec.toUpperCase();
+        const desc = fmt ? lpcmDescription(fmt) : adts ? aacDescription(adts) : t.codec.toUpperCase();
         return {
           pid: t.pid,
           index,
           codec: t.codec,
           language: t.language,
           label: `Audio ${index}${t.language ? ` (${t.language})` : ''} – ${desc}`,
-          supported: t.codec === 'lpcm',
+          supported: t.codec === 'lpcm' || (t.codec === 'aac' && !!adts),
         };
       });
     let subIndex = 0;
@@ -199,8 +213,10 @@ export class Engine {
     if (pid === this.audioPid) return;
     const t = this.audioTracks.find((a) => a.pid === pid);
     if (!t?.supported) throw new Error('Ta ścieżka audio nie jest obsługiwana');
+    const codecChanged = t.codec !== this.audioTracks.find((a) => a.pid === this.audioPid)?.codec;
     this.audioPid = pid;
     this.applyFilter();
+    if (codecChanged) this.aRemux = this.newAudioRemuxer();
     const now = this.el.currentTime;
     this.generation++;
     this.abort?.abort();
@@ -254,7 +270,12 @@ export class Engine {
 
   private resetRemuxers(): void {
     this.vRemux = new VideoRemuxer(this.origin);
-    this.aRemux = new LpcmRemuxer(this.origin);
+    this.aRemux = this.newAudioRemuxer();
+  }
+
+  private newAudioRemuxer(): LpcmRemuxer | AacRemuxer {
+    const codec = this.audioTracks.find((a) => a.pid === this.audioPid)?.codec;
+    return codec === 'aac' ? new AacRemuxer(this.origin) : new LpcmRemuxer(this.origin);
   }
 
   private onPes(p: PesPacket): void {
@@ -476,7 +497,10 @@ export class Engine {
       if (!queue) continue;
       while (list.length) {
         const o = list.shift()!;
-        if (o.init) await this.appendWithRetry(queue, o.init);
+        if (o.init) {
+          if (o.mime) await queue.changeType(o.mime);
+          await this.appendWithRetry(queue, o.init);
+        }
         if (o.segment) {
           const t0 = performance.now();
           await this.appendWithRetry(queue, o.segment);
@@ -498,10 +522,10 @@ export class Engine {
     if (this.audioPid >= 0 && !aInit) return;
     const vMime = vInit.mime!;
     if (!MediaSource.isTypeSupported(vMime)) throw new Error(`Przeglądarka nie obsługuje ${vMime}`);
-    this.video = new BufferQueue(this.ms.addSourceBuffer(vMime));
+    this.video = new BufferQueue(this.ms.addSourceBuffer(vMime), vMime);
     if (aInit) {
       if (!MediaSource.isTypeSupported(aInit.mime!)) throw new Error(`Przeglądarka nie obsługuje ${aInit.mime}`);
-      this.audio = new BufferQueue(this.ms.addSourceBuffer(aInit.mime!));
+      this.audio = new BufferQueue(this.ms.addSourceBuffer(aInit.mime!), aInit.mime!);
     }
     this.log(`buffers: ${vMime} + ${aInit?.mime ?? 'no audio'}`);
   }

@@ -32,7 +32,8 @@ const MATRIX = [...u32(0x00010000), ...zeros(12), ...u32(0x00010000), ...zeros(1
 
 export type TrackConfig =
   | { kind: 'video'; timescale: number; width: number; height: number; avcC: Uint8Array; sarNum?: number; sarDen?: number }
-  | { kind: 'audio'; timescale: number; channels: number; sampleRate: number; bitsPerSample: number; flacStreamInfo: Uint8Array };
+  | { kind: 'audio'; timescale: number; channels: number; sampleRate: number; bitsPerSample: number; flacStreamInfo: Uint8Array }
+  | { kind: 'audio'; timescale: number; channels: number; sampleRate: number; aacConfig: Uint8Array };
 
 const TRACK_ID = 1;
 
@@ -52,16 +53,32 @@ function sampleEntry(t: TrackConfig): Uint8Array {
       ...children,
     );
   }
+  const audioEntry = (type: string, bitsPerSample: number, child: Uint8Array) =>
+    box(
+      type,
+      zeros(6), u16(1),
+      zeros(8),
+      u16(t.channels), u16(bitsPerSample),
+      u16(0), u16(0),
+      u32(t.sampleRate <= 0xffff ? t.sampleRate << 16 : 0),
+      child,
+    );
+  if ('aacConfig' in t) return audioEntry('mp4a', 16, esds(t.aacConfig));
   const dfLa = fullBox('dfLa', 0, 0, [0x80, 0, 0, 34], t.flacStreamInfo); // last block, STREAMINFO, len 34
-  return box(
-    'fLaC',
-    zeros(6), u16(1),
-    zeros(8),
-    u16(t.channels), u16(t.bitsPerSample),
-    u16(0), u16(0),
-    u32(t.sampleRate <= 0xffff ? t.sampleRate << 16 : 0),
-    dfLa,
-  );
+  return audioEntry('fLaC', t.bitsPerSample, dfLa);
+}
+
+/** MPEG-4 elementary stream descriptor for AAC (ISO/IEC 14496-1). */
+function esds(asc: Uint8Array): Uint8Array {
+  const descriptor = (tag: number, ...parts: Part[]) => {
+    const body = concat(parts);
+    return concat([[tag, body.length], body]);
+  };
+  const decoderSpecific = descriptor(0x05, asc);
+  // objectTypeIndication 0x40 = MPEG-4 audio; streamType 5 (audio) << 2 | upStream 0 | reserved 1.
+  const decoderConfig = descriptor(0x04, [0x40, 0x15], [0, 0, 0], u32(0), u32(0), decoderSpecific);
+  const sl = descriptor(0x06, [0x02]);
+  return fullBox('esds', 0, 0, descriptor(0x03, u16(1), [0], decoderConfig, sl));
 }
 
 export function initSegment(t: TrackConfig): Uint8Array {

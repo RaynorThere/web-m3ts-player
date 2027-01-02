@@ -5,12 +5,13 @@ import { TsDemuxer, type PesPacket, type TsTrack } from '../../src/ts/demuxer';
 
 export const ROOT = resolve(__dirname, '..', '..');
 export const FIXTURE = join(ROOT, 'test', 'fixtures', 'synthetic.m2ts');
+export const FIXTURE_AAC = join(ROOT, 'test', 'fixtures', 'synthetic [240p].m2ts');
 export const SAMPLE = join(ROOT, 'samples', 'EP1.m2ts');
 export const OUT = join(ROOT, 'test-results', 'unit');
 mkdirSync(OUT, { recursive: true });
 
 export function ensureFixture(): void {
-  if (!existsSync(FIXTURE)) execFileSync('node', [join(ROOT, 'tools', 'make-fixtures.mjs')], { stdio: 'inherit' });
+  if (!existsSync(FIXTURE) || !existsSync(FIXTURE_AAC)) execFileSync('node', [join(ROOT, 'tools', 'make-fixtures.mjs')], { stdio: 'inherit' });
 }
 
 export function readRange(file: string, start: number, length: number): Uint8Array {

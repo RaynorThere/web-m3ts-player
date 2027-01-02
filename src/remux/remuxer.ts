@@ -1,6 +1,6 @@
 /**
  * Turns demuxed PES packets into fragmented-MP4 segments for MSE:
- * one video SourceBuffer (H.264 passthrough) and one audio SourceBuffer (LPCM → FLAC).
+ * one video SourceBuffer (H.264 passthrough) and one audio SourceBuffer (LPCM → FLAC, or AAC).
  */
 
 import { H264Parser, avcCodecString, buildAvcC, toLengthPrefixed, type AccessUnit } from '../codec/h264';
@@ -8,6 +8,7 @@ import { RandomAccessFixer } from '../codec/h264-rap';
 import { parseLpcmHeader, lpcmSampleCount, type LpcmFormat } from '../codec/lpcm';
 import { lpcmToFlacFrame, streamInfo } from '../codec/flac';
 import { initSegment, mediaSegment, type Sample } from '../mp4/fmp4';
+import { aacCodecString, audioSpecificConfig, isAdtsSync, parseAdts, type AdtsFrame } from '../codec/aac';
 import type { PesPacket } from '../ts/demuxer';
 
 export const VIDEO_TIMESCALE = 90000;
@@ -150,24 +151,81 @@ export class VideoRemuxer {
   }
 }
 
+interface AudioFrame {
+  data: Uint8Array;
+  samples: number;
+  /** Start, in samples on the media timeline. */
+  index: number;
+}
+
+/** Shared part of the audio remuxers: turns timed frames into fMP4 segments (one SourceBuffer). */
+abstract class AudioRemuxer {
+  protected frames: AudioFrame[] = [];
+  private emittedConfig = '';
+  private seq = 1;
+
+  constructor(protected origin: number) {}
+
+  abstract push(pes: PesPacket): void;
+
+  reset(): void {
+    this.frames = [];
+  }
+
+  /** Emits frames held back for aggregation (end of file). */
+  protected flushPending(): void {}
+
+  /** Current stream configuration: a key that changes with it, the init segment and MIME type. */
+  protected abstract config(): { key: string; sampleRate: number; init: () => Uint8Array; mime: string } | null;
+
+  /** Emits complete frames; with `final`, also any partial one (end of file). */
+  take(final = false): Output {
+    if (final) this.flushPending();
+    const out: Output = {};
+    const cfg = this.config();
+    if (!cfg || this.frames.length === 0) return out;
+    if (cfg.key !== this.emittedConfig) {
+      out.init = cfg.init();
+      out.mime = cfg.mime;
+      this.emittedConfig = cfg.key;
+    }
+    const frames = this.frames.splice(0);
+    // Split into runs of contiguous frames: each run becomes its own moof/mdat with an exact base time.
+    const parts: Uint8Array[] = [];
+    let runStart = 0;
+    for (let i = 1; i <= frames.length; i++) {
+      const prev = frames[i - 1];
+      const cur = frames[i];
+      if (cur && Math.abs(cur.index - (prev.index + prev.samples)) <= 2) {
+        cur.index = prev.index + prev.samples; // absorb PTS rounding jitter
+        continue;
+      }
+      const run = frames.slice(runStart, i);
+      parts.push(mediaSegment(this.seq++, run[0].index, run.map((f) => ({ data: f.data, duration: f.samples, keyframe: true })), false));
+      runStart = i;
+    }
+    out.segment = parts.length === 1 ? parts[0] : concatBytes(parts);
+    const last = frames[frames.length - 1];
+    out.start = frames[0].index / cfg.sampleRate;
+    out.end = (last.index + last.samples) / cfg.sampleRate;
+    return out;
+  }
+}
+
 /**
  * Minimum samples per FLAC frame. Blu-ray PES packets carry only 5 ms of audio; TV media
  * pipelines stall on hundreds of tiny frames per second, so consecutive packets are joined.
  */
 const FLAC_FRAME_SAMPLES = 4096;
 
-export class LpcmRemuxer {
+/** Blu-ray LPCM → verbatim FLAC frames. */
+export class LpcmRemuxer extends AudioRemuxer {
   format?: LpcmFormat;
-  private frames: { data: Uint8Array; samples: number; index: number }[] = [];
   /** PCM of contiguous packets not yet turned into a FLAC frame. */
   private pending: { parts: Uint8Array[]; samples: number; index: number; fmt: LpcmFormat } | null = null;
-  private emittedFormat = '';
-  private seq = 1;
 
-  constructor(private origin: number) {}
-
-  reset(): void {
-    this.frames = [];
+  override reset(): void {
+    super.reset();
     this.pending = null;
   }
 
@@ -187,13 +245,13 @@ export class LpcmRemuxer {
       p.parts.push(pcm);
       p.samples += samples;
     } else {
-      this.emitPending();
+      this.flushPending();
       this.pending = { parts: [pcm], samples, index, fmt };
     }
-    if (this.pending!.samples >= FLAC_FRAME_SAMPLES) this.emitPending();
+    if (this.pending!.samples >= FLAC_FRAME_SAMPLES) this.flushPending();
   }
 
-  private emitPending(): void {
+  protected override flushPending(): void {
     const p = this.pending;
     if (!p) return;
     this.pending = null;
@@ -202,44 +260,88 @@ export class LpcmRemuxer {
     this.frames.push({ data: lpcmToFlacFrame(pcm, p.fmt, p.samples, p.index), samples: p.samples, index: p.index });
   }
 
-  /** Emits complete frames; with `final`, also the partial one (end of file). */
-  take(final = false): Output {
-    if (final) this.emitPending();
-    const out: Output = {};
+  protected config() {
     const fmt = this.format;
-    if (!fmt || this.frames.length === 0) return out;
-    const key = `${fmt.channels}/${fmt.sampleRate}/${fmt.bitsPerSample}`;
-    if (key !== this.emittedFormat) {
-      out.init = initSegment({
-        kind: 'audio',
-        timescale: fmt.sampleRate,
-        channels: fmt.channels,
-        sampleRate: fmt.sampleRate,
-        bitsPerSample: fmt.bitsPerSample,
-        flacStreamInfo: streamInfo(fmt),
-      });
-      out.mime = 'audio/mp4; codecs="flac"';
-      this.emittedFormat = key;
-    }
-    const frames = this.frames.splice(0);
-    // Split into runs of contiguous frames: each run becomes its own moof/mdat with an exact base time.
-    const parts: Uint8Array[] = [];
-    let runStart = 0;
-    for (let i = 1; i <= frames.length; i++) {
-      const prev = frames[i - 1];
-      const cur = frames[i];
-      if (cur && Math.abs(cur.index - (prev.index + prev.samples)) <= 2) {
-        cur.index = prev.index + prev.samples; // absorb PTS rounding jitter
+    if (!fmt) return null;
+    return {
+      key: `${fmt.channels}/${fmt.sampleRate}/${fmt.bitsPerSample}`,
+      sampleRate: fmt.sampleRate,
+      mime: 'audio/mp4; codecs="flac"',
+      init: () =>
+        initSegment({
+          kind: 'audio',
+          timescale: fmt.sampleRate,
+          channels: fmt.channels,
+          sampleRate: fmt.sampleRate,
+          bitsPerSample: fmt.bitsPerSample,
+          flacStreamInfo: streamInfo(fmt),
+        }),
+    };
+  }
+}
+
+/** AAC in ADTS → raw AAC frames (the ADTS headers become the `esds` config). */
+export class AacRemuxer extends AudioRemuxer {
+  format?: AdtsFrame;
+  /** Bytes of a frame that continues in the next PES. */
+  private carry: Uint8Array | null = null;
+  /** Timeline position (samples) of the next frame when no timestamp applies to it. */
+  private nextIndex: number | null = null;
+
+  override reset(): void {
+    super.reset();
+    this.carry = null;
+    this.nextIndex = null;
+  }
+
+  push(pes: PesPacket): void {
+    const carried = this.carry?.length ?? 0;
+    const buf = carried ? concatBytes([this.carry!, pes.data]) : pes.data;
+    this.carry = null;
+    let o = 0;
+    let timed = false;
+    while (o < buf.length) {
+      const h = parseAdts(buf, o);
+      if (!h) {
+        if (buf.length - o < 7 && isAdtsSync(buf, o)) break; // header split across PES packets
+        o++; // resync
         continue;
       }
-      const run = frames.slice(runStart, i);
-      parts.push(mediaSegment(this.seq++, run[0].index, run.map((f) => ({ data: f.data, duration: f.samples, keyframe: true })), false));
-      runStart = i;
+      if (o + h.frameLength > buf.length) break;
+      // The PES timestamp belongs to the first frame that starts in this packet.
+      if (!timed && o >= carried && pes.pts !== undefined) {
+        timed = true;
+        const rel = pes.pts - this.origin;
+        const index = Math.round((rel * h.sampleRate) / VIDEO_TIMESCALE);
+        if (this.nextIndex === null || Math.abs(index - this.nextIndex) > 2) this.nextIndex = index;
+      }
+      if (this.nextIndex !== null) {
+        this.format = h;
+        this.frames.push({ data: buf.slice(o + h.headerLength, o + h.frameLength), samples: h.samples, index: this.nextIndex });
+        this.nextIndex += h.samples;
+      }
+      o += h.frameLength;
     }
-    out.segment = parts.length === 1 ? parts[0] : concatBytes(parts);
-    const last = frames[frames.length - 1];
-    out.start = frames[0].index / fmt.sampleRate;
-    out.end = (last.index + last.samples) / fmt.sampleRate;
-    return out;
+    if (o < buf.length) this.carry = buf.slice(o);
+    // Frames before the origin (audio starting ahead of video) cannot be placed on the timeline.
+    while (this.frames.length && this.frames[0].index < 0) this.frames.shift();
+  }
+
+  protected config() {
+    const f = this.format;
+    if (!f) return null;
+    return {
+      key: `${f.objectType}/${f.sampleRate}/${f.channelConfig}`,
+      sampleRate: f.sampleRate,
+      mime: `audio/mp4; codecs="${aacCodecString(f)}"`,
+      init: () =>
+        initSegment({
+          kind: 'audio',
+          timescale: f.sampleRate,
+          channels: f.channelConfig || 2,
+          sampleRate: f.sampleRate,
+          aacConfig: audioSpecificConfig(f),
+        }),
+    };
   }
 }
