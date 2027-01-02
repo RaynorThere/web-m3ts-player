@@ -99,7 +99,7 @@ export class HomeView {
 
     this.content.innerHTML = '';
     if (!groups.size) {
-      this.setStatus('Brak odcinków. Użyj „Dodaj z Dysku” (najwygodniej na komputerze), aby wskazać pliki .m2ts.');
+      this.setStatus('Brak odcinków. Użyj „Dodaj z Dysku” (najwygodniej na komputerze): otwórz folder i zaznacz pliki .m2ts.');
       return;
     }
     let count = 0;

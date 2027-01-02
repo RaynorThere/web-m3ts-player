@@ -1,4 +1,8 @@
-/** Google Picker: lets the user grant this app access to specific files or folders (drive.file). */
+/**
+ * Google Picker: lets the user grant this app access to specific files (drive.file).
+ * Picking a folder would grant only the folder itself, not the files in it, so folders can be
+ * opened but not picked: the viewer selects the episodes inside (several at once with Ctrl+A).
+ */
 
 import { GOOGLE_API_KEY, GOOGLE_APP_ID } from '../config';
 import { loadScript } from './auth';
@@ -29,12 +33,12 @@ export async function pickFiles(token: string): Promise<PickedItem[]> {
   return new Promise((resolve) => {
     const view = new google.picker.DocsView(google.picker.ViewId.DOCS)
       .setIncludeFolders(true)
-      .setSelectFolderEnabled(true)
+      .setSelectFolderEnabled(false)
       .setParent('root')
       .setMode(google.picker.DocsViewMode.LIST);
     const shared = new google.picker.DocsView(google.picker.ViewId.DOCS)
       .setIncludeFolders(true)
-      .setSelectFolderEnabled(true)
+      .setSelectFolderEnabled(false)
       .setOwnedByMe(false)
       .setMode(google.picker.DocsViewMode.LIST);
     new google.picker.PickerBuilder()
@@ -44,7 +48,7 @@ export async function pickFiles(token: string): Promise<PickedItem[]> {
       .setOAuthToken(token)
       .setDeveloperKey(GOOGLE_API_KEY)
       .setAppId(GOOGLE_APP_ID)
-      .setTitle('Wybierz odcinki (.m2ts) lub foldery')
+      .setTitle('Otwórz folder i zaznacz odcinki .m2ts z wersjami (Ctrl+A – wszystkie)')
       .setCallback((d: any) => {
         if (d.action === google.picker.Action.PICKED) {
           resolve(d.docs.map((x: any) => ({ id: x.id, name: x.name, mimeType: x.mimeType })));
