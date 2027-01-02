@@ -196,4 +196,55 @@ test.describe('local Blu-ray sample', () => {
     expect((await videoState(page)).error).toBeNull();
     expect(errors).toEqual([]);
   });
+
+  test('quality variants made by make-variants.mjs: switch mid-episode, subtitles, far seek', async ({ page }) => {
+    const v1080 = join(ROOT, 'samples', 'EP1 [1080p].m2ts');
+    const v720 = join(ROOT, 'samples', 'EP1 [720p].m2ts');
+    test.skip(!existsSync(v1080) || !existsSync(v720), 'run: node tools/make-variants.mjs samples/EP1.m2ts');
+    const errors = collectErrors(page);
+    const src = ['/samples/EP1.m2ts', '/samples/EP1 [1080p].m2ts', '/samples/EP1 [720p].m2ts'].map((s) => `src=${encodeURIComponent(s)}`).join('&');
+    await page.goto(`/?${src}`);
+    await waitForTime(page, 1);
+    await page.evaluate(() => (document.querySelector('video')!.currentTime = 600));
+    await waitForTime(page, 601, 45_000);
+
+    await press(page, KEY.red);
+    await expect(page.locator('.menu li')).toHaveCount(3);
+    await expect(page.locator('.menu li')).toHaveText(['● Oryginał', '1080p', '720p']);
+    await press(page, KEY.down);
+    await press(page, KEY.down);
+    await press(page, KEY.ok);
+    await expect.poll(() => page.evaluate(() => document.querySelector('video')!.videoHeight), { timeout: 30_000 }).toBe(720);
+    await waitForTime(page, 602, 45_000);
+    expect((await videoState(page)).t).toBeLessThan(620);
+
+    // PGS subtitles survive the re-encode (track 2 has one at ~4.4 s).
+    await press(page, KEY.green);
+    await press(page, KEY.down);
+    await press(page, KEY.down);
+    await press(page, KEY.ok);
+    await page.evaluate(() => (document.querySelector('video')!.currentTime = 2));
+    await waitForTime(page, 5, 45_000);
+    await expect.poll(() => subtitleCoverage(page), { timeout: 10_000 }).toBeGreaterThan(0.001);
+
+    // Far seek and audio switch on AAC.
+    await page.evaluate(() => (document.querySelector('video')!.currentTime = 1200));
+    await waitForTime(page, 1201, 45_000);
+    await press(page, KEY.yellow);
+    await expect(page.locator('.menu li').first()).toContainText('AAC stereo 48 kHz');
+    await press(page, KEY.down);
+    await press(page, KEY.ok);
+    await expect(page.locator('.toast')).toContainText('Audio 2');
+    const t = (await videoState(page)).t;
+    await waitForTime(page, t + 1.5, 45_000);
+
+    // Back to 1080p.
+    await press(page, KEY.red);
+    await press(page, KEY.up);
+    await press(page, KEY.ok);
+    await expect.poll(() => page.evaluate(() => document.querySelector('video')!.videoHeight), { timeout: 30_000 }).toBe(1080);
+    await waitForTime(page, t + 2, 45_000);
+    expect((await videoState(page)).error).toBeNull();
+    expect(errors).toEqual([]);
+  });
 });
