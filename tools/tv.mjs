@@ -90,6 +90,13 @@ async function open(ip, key) {
     ws = await connect(`ws://${ip}:3000`);
   }
   const ssap = new Ssap(ws);
+  // A TV in standby keeps its network up but drops the socket without answering.
+  ws.addEventListener('close', () => {
+    for (const [id, p] of ssap.pending) {
+      ssap.pending.delete(id);
+      p.reject(new Error('the TV closed the connection (is it switched on, not in standby?)'));
+    }
+  });
   const reg = await ssap.send(
     'register',
     undefined,
