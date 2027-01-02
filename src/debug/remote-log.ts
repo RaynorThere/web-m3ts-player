@@ -17,7 +17,16 @@ export function installRemoteLog(enabled: boolean): (msg: string) => void {
     send(msg);
   };
   if (enabled) {
-    window.addEventListener('error', (e) => send(`window.onerror: ${e.message} @ ${e.filename}:${e.lineno}`));
+    let foreign = 0;
+    window.addEventListener('error', (e) => {
+      // "Script error." without a file comes from a cross-origin script the browser hides all details
+      // of (on webOS: its own scripts, reacting to remote keys). Nothing to act on: count it only.
+      if (!e.filename && /^Script error\.?$/.test(e.message)) {
+        if (++foreign === 1 || foreign % 50 === 0) send(`cross-origin script error #${foreign} (details hidden by the browser; not from this app)`);
+        return;
+      }
+      send(`window.onerror: ${e.message} @ ${e.filename}:${e.lineno}`);
+    });
     window.addEventListener('unhandledrejection', (e) => send(`unhandledrejection: ${String(e.reason?.stack ?? e.reason)}`));
     send(`hello from ${navigator.userAgent} viewport=${innerWidth}x${innerHeight} dpr=${devicePixelRatio}`);
   }
